@@ -1,0 +1,28 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: ./build_windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with: { name: OneClick-windows, path: dist/OneClick.exe }
+
+  linux:
+    runs-on: ubuntu-22.04  # older glibc -> AppImage runs on more distros
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y libxcb-cursor0 libegl1
+      - run: bash build_linux.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: OneClick-linux, path: dist/OneClick-x86_64.AppImage }

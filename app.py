@@ -1,0 +1,186 @@
+"""OneClick - Drive folder B -> Sources/ -> qBittorrent (all files disabled).
+
+GUI:       oneclick
+Headless:  oneclick <drive-folder-url>
+"""
+from __future__ import annotations
+
+import logging
+import sys
+
+import gdrive
+import qbt
+from common import APP_NAME, LOG_PATH, load_config, save_config, setup_logging, sources_dir
+
+log = setup_logging()
+
+
+def run_job(cfg: dict, url: str) -> tuple[int, int, int]:
+    """Whole workflow. Returns (added, skipped, failed)."""
+    client = qbt.connect(cfg["host"], int(cfg["port"]))
+    qbt.preflight(client)
+
+    fid, rkey = gdrive.parse_folder_url(url)
+    root = gdrive.list_folder(fid, rkey)
+    b = gdrive.find_subfolder(root, "B")
+    torrents = [e for e in gdrive.list_folder(b.id) if not e.is_folder
+                and e.name.lower().endswith(".torrent")]
+    log.info("Folder B: %d .torrent file(s)", len(torrents))
+
+    dest = sources_dir(cfg)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    added = skipped = failed = 0
+    for e in torrents:
+        path = dest / gdrive.safe_filename(e.name)
+        try:
+            gdrive.download_file(e.id, path)
+            log.info("Downloaded %s", path.name)
+            if qbt.add_torrent_all_disabled(client, path) == "added":
+                added += 1
+            else:
+                skipped += 1
+        except (gdrive.DriveError, qbt.QbtError, ValueError, OSError) as ex:
+            log.error("%s: %s", e.name, ex)
+            failed += 1
+    log.info("DONE  added=%d  skipped=%d  failed=%d  -> %s", added, skipped, failed, dest)
+    return added, skipped, failed
+
+
+# ------------------------------------------------------------------ CLI ---
+def main_cli(url: str) -> int:
+    cfg = load_config()
+    try:
+        _, _, failed = run_job(cfg, url)
+    except (qbt.QbtError, gdrive.DriveError) as e:
+        log.error("%s", e)
+        return 1
+    return 1 if failed else 0
+
+
+# ------------------------------------------------------------------ GUI ---
+def main_gui() -> int:
+    from PySide6.QtCore import QObject, Qt, QThread, Signal
+    from PySide6.QtGui import QColor, QFont, QPalette
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit, QMessageBox,
+                                   QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+
+    class LogSignal(QObject):
+        line = Signal(str, int)
+
+    class LogBridge(logging.Handler):
+        def __init__(self):
+            super().__init__(logging.INFO)
+            self.sig = LogSignal()
+            self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
+
+        def emit(self, record):
+            self.sig.line.emit(self.format(record), record.levelno)
+
+    class Worker(QThread):
+        finished_ok = Signal(bool)
+
+        def __init__(self, cfg, url):
+            super().__init__()
+            self.cfg, self.url = cfg, url
+
+        def run(self):
+            try:
+                _, _, failed = run_job(self.cfg, self.url)
+                self.finished_ok.emit(failed == 0)
+            except Exception as e:  # noqa: BLE001
+                log.error("%s", e)
+                log.debug("Traceback", exc_info=True)
+                self.finished_ok.emit(False)
+
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    pal = QPalette()
+    for role, c in {
+        QPalette.Window: "#1e1e1e", QPalette.WindowText: "#d4d4d4",
+        QPalette.Base: "#141414", QPalette.AlternateBase: "#252525",
+        QPalette.Text: "#d4d4d4", QPalette.Button: "#2d2d2d",
+        QPalette.ButtonText: "#d4d4d4", QPalette.Highlight: "#3a6ea5",
+        QPalette.HighlightedText: "#ffffff", QPalette.ToolTipBase: "#2d2d2d",
+        QPalette.ToolTipText: "#d4d4d4", QPalette.PlaceholderText: "#6a6a6a",
+    }.items():
+        pal.setColor(role, QColor(c))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#666666"))
+    app.setPalette(pal)
+
+    cfg = load_config()
+
+    # Fail fast if qBittorrent is not reachable.
+    try:
+        qbt.connect(cfg["host"], int(cfg["port"]))
+    except qbt.QbtError as e:
+        log.error("%s", e)
+        QMessageBox.critical(None, APP_NAME, str(e))
+        return 1
+
+    win = QWidget()
+    win.setWindowTitle(f"{APP_NAME}  -  qBittorrent {cfg['host']}:{cfg['port']}")
+    win.resize(820, 460)
+
+    url_edit = QLineEdit(cfg.get("last_drive_url", ""))
+    url_edit.setPlaceholderText("Google Drive folder link (contains A and B)  -  Enter to run")
+    go = QPushButton("Run")
+    out = QPlainTextEdit(readOnly=True)
+    out.setFont(QFont("Consolas" if sys.platform == "win32" else "Monospace", 9))
+    out.setMaximumBlockCount(5000)
+
+    top = QHBoxLayout()
+    top.addWidget(url_edit, 1)
+    top.addWidget(go)
+    lay = QVBoxLayout(win)
+    lay.addLayout(top)
+    lay.addWidget(out, 1)
+
+    colors = {logging.WARNING: "#d7ba7d", logging.ERROR: "#f48771", logging.CRITICAL: "#ff4040"}
+
+    def append(text, level):
+        c = colors.get(level, "#d4d4d4")
+        out.appendHtml(f'<span style="color:{c}; white-space:pre">'
+                       f'{text.replace("&", "&amp;").replace("<", "&lt;")}</span>')
+
+    bridge = LogBridge()
+    bridge.sig.line.connect(append, Qt.QueuedConnection)
+    log.addHandler(bridge)
+
+    state = {}
+
+    def start():
+        url = url_edit.text().strip()
+        if not url or state.get("w"):
+            return
+        cfg["last_drive_url"] = url
+        save_config(cfg)
+        go.setEnabled(False)
+        url_edit.setEnabled(False)
+        w = Worker(cfg, url)
+        w.finished_ok.connect(done)
+        state["w"] = w
+        w.start()
+
+    def done(ok):
+        state.pop("w").wait()
+        go.setEnabled(True)
+        url_edit.setEnabled(True)
+        append("OK" if ok else f"Finished with errors - see {LOG_PATH}",
+               logging.INFO if ok else logging.ERROR)
+
+    go.clicked.connect(start)
+    url_edit.returnPressed.connect(start)
+
+    win.show()
+    url_edit.setFocus()
+    return app.exec()
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
+    return main_cli(args[0]) if args else main_gui()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
