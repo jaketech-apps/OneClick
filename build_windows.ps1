@@ -1,5 +1,8 @@
-# Builds dist\OneClick.exe  (run on Windows)
+# Builds dist\OneClick.exe  (run on Windows, inside the venv)
 $ErrorActionPreference = "Stop"
+if (Get-Process OneClick -ErrorAction SilentlyContinue) { throw "Close OneClick.exe first (file is locked)." }
 python -m pip install -r requirements.txt pyinstaller
+if ($LASTEXITCODE) { throw "pip install failed" }
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name OneClick app.py
+if ($LASTEXITCODE) { throw "PyInstaller failed" }
 Write-Host "Built dist\OneClick.exe"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+import uuid
 from pathlib import Path
 
 import qbittorrentapi
@@ -59,18 +60,24 @@ def torrent_meta(path: Path) -> tuple[str, int, str]:
 
     if b"pieces" in info:  # v1 or hybrid -> qBittorrent id is the v1 SHA-1
         thash = hashlib.sha1(raw).hexdigest()
-        nfiles = len(info[b"files"]) if b"files" in info else 1
+        files = info.get(b"files")
+        nfiles = (sum(1 for f in files if not _is_pad(f)) if isinstance(files, list) else 1)
     else:  # v2-only -> truncated SHA-256
         thash = hashlib.sha256(raw).hexdigest()[:40]
         nfiles = _count_v2_files(info.get(b"file tree", {}))
     return thash, nfiles, name
 
 
+def _is_pad(f) -> bool:
+    """BEP 47 padding file (qBittorrent hides these from its file list)."""
+    return isinstance(f, dict) and b"p" in (f.get(b"attr") or b"")
+
+
 def _count_v2_files(tree: dict) -> int:
     n = 0
     for k, v in tree.items():
         if k == b"" and isinstance(v, dict):
-            if v.get(b"attr", b"").find(b"p") < 0:  # skip padding files
+            if not _is_pad(v):
                 n += 1
         elif isinstance(v, dict):
             n += _count_v2_files(v)
@@ -106,15 +113,36 @@ def preflight(client: qbittorrentapi.Client) -> None:
         )
 
 
-def _wait_for_files(client, thash: str, nfiles: int, timeout: float = 20.0) -> list:
+def _find_by_tag(client, tag: str, timeout: float = 20.0) -> str:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if client.torrents_info(torrent_hashes=thash):
-            files = client.torrents_files(torrent_hash=thash)
-            if len(files) >= nfiles:
-                return files
+        found = client.torrents_info(tag=tag)
+        if found:
+            if len(found) > 1:
+                raise QbtError(f"{len(found)} torrents carry temp tag {tag}")
+            return found[0]["hash"]
         time.sleep(0.25)
-    raise QbtError(f"Torrent {thash} did not appear in qBittorrent within {timeout:.0f}s")
+    raise QbtError(f"Torrent did not appear in qBittorrent within {timeout:.0f}s")
+
+
+def _wait_for_files(client, thash: str, expected: int, timeout: float = 20.0) -> list:
+    """File list once it has `expected` entries; `expected` is only a hint, so a
+    non-empty list that stays unchanged for 2s is accepted too."""
+    deadline = time.monotonic() + timeout
+    last, stable_since = -1, None
+    while time.monotonic() < deadline:
+        files = client.torrents_files(torrent_hash=thash)
+        if files and len(files) >= expected:
+            return files
+        if files and len(files) == last:
+            if time.monotonic() - stable_since >= 2.0:
+                log.warning("Expected %d files, qBittorrent lists %d; using its list",
+                            expected, len(files))
+                return files
+        else:
+            last, stable_since = len(files), time.monotonic()
+        time.sleep(0.25)
+    raise QbtError(f"File list of {thash} not available within {timeout:.0f}s")
 
 
 def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
@@ -129,11 +157,17 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
         log.warning("SKIP %s: already in qBittorrent (%s), left untouched", path.name, thash)
         return "skipped"
 
-    res = client.torrents_add(torrent_files=str(path), is_stopped=True)
+    tag = f"oneclick-tmp-{uuid.uuid4().hex[:12]}"
+    res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=tag)
     if isinstance(res, str) and res.strip().lower().startswith("fail"):
+        client.torrents_delete_tags(tags=tag)
         raise QbtError(f"qBittorrent rejected {path.name}")
 
     try:
+        found = _find_by_tag(client, tag)
+        if found != thash:
+            log.debug("Computed id %s, qBittorrent id %s; using qBittorrent's", thash, found)
+            thash = found
         files = _wait_for_files(client, thash, nfiles)
         ids = [f.get("index", i) for i, f in enumerate(files)]
         client.torrents_file_priority(torrent_hash=thash, file_ids=ids, priority=0)
@@ -150,7 +184,12 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
             client.torrents_delete(torrent_hashes=thash, delete_files=False)
         except Exception as e2:  # noqa: BLE001
             log.critical("Could NOT remove %s (%s): %s. STOP IT MANUALLY.", name, thash, e2)
-        raise QbtError(f"{path.name}: {e}") from e
+        raise QbtError(str(e)) from e
+    finally:
+        try:
+            client.torrents_delete_tags(tags=tag)  # also strips it from the torrent
+        except Exception as e3:  # noqa: BLE001
+            log.debug("Could not delete temp tag %s: %s", tag, e3)
 
     log.info("ADDED %s: %d file(s), all disabled, stopped", name, len(ids))
     return "added"
