@@ -49,4 +49,6 @@ Start `OneClick.exe` / `OneClick-x86_64.AppImage`
   { "save_path": "D:/Torrents" }
   ```
 
+Entries added by the Source tab are tagged `OneClick`. The Content and Downloads tabs and the seeding auto-stop only act on tagged entries; untagged ones are never touched. Removing the tag in qBittorrent takes that entry out of OneClick's control.
+
 Each qBittorrent entry is renamed to the deepest folder that holds all of its files (`A/B/C/...` → `C`).

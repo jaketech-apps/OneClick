@@ -126,7 +126,11 @@ class DownloadsTab(QWidget):
 
     # ------------------------------------------------------------ refresh --
     def refresh(self):
-        torrents = self._call(lambda c: c.torrents_info())
+        def poll(c):
+            qbt.stop_seeding(c)  # finished entries are stopped, never left seeding
+            return qbt.own_torrents(c)
+
+        torrents = self._call(poll)
         if torrents is None:
             return
         self.tree.setSortingEnabled(False)

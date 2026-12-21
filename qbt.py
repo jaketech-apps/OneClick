@@ -165,6 +165,27 @@ def deepest_common_folder(file_names: list[str]) -> str | None:
     return parts[-1] if parts else None
 
 
+SEEDING_STATES = {"uploading", "stalledUP", "queuedUP", "forcedUP"}
+
+# Permanent tag on every entry the Source tab adds. The rest of the app only
+# ever sees/touches entries carrying it; anything else in qBittorrent is ignored.
+TAG = "OneClick"
+
+
+def own_torrents(client: qbittorrentapi.Client) -> list:
+    return client.torrents_info(tag=TAG)
+
+
+def stop_seeding(client: qbittorrentapi.Client) -> list[str]:
+    """Stop every OneClick entry that is seeding. Returns the names stopped."""
+    seeding = [t for t in own_torrents(client) if t["state"] in SEEDING_STATES]
+    if seeding:
+        client.torrents_stop(torrent_hashes=[t["hash"] for t in seeding])
+        for t in seeding:
+            log.info("STOPPED %s (finished, was seeding)", t["name"])
+    return [t["name"] for t in seeding]
+
+
 def apply_selection(client: qbittorrentapi.Client, thash: str,
                     checked: dict[int, bool]) -> tuple[int, int]:
     """Make qBittorrent's selection match `checked` (file index -> selected).
@@ -203,7 +224,7 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
 
     tag = f"oneclick-tmp-{uuid.uuid4().hex[:12]}"
     extra = {"save_path": save_path, "use_auto_torrent_management": False} if save_path else {}
-    res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=tag, **extra)
+    res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=[tag, TAG], **extra)
     if isinstance(res, str) and res.strip().lower().startswith("fail"):
         client.torrents_delete_tags(tags=tag)
         raise QbtError(f"qBittorrent rejected {path.name}")

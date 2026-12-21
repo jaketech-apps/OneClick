@@ -48,14 +48,26 @@ def run_job(cfg: dict, url: str) -> tuple[int, int, int]:
     return added, skipped, failed
 
 
+def check_seeding(cfg: dict, when: str, client=None) -> None:
+    """Stop every seeding entry; never raises (used at launch and exit)."""
+    try:
+        client = client or qbt.connect(cfg["host"], int(cfg["port"]))
+        qbt.stop_seeding(client)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Seeding check at %s failed: %s", when, e)
+
+
 # ------------------------------------------------------------------ CLI ---
 def main_cli(url: str) -> int:
     cfg = load_config()
+    check_seeding(cfg, "launch")
     try:
         _, _, failed = run_job(cfg, url)
     except (qbt.QbtError, gdrive.DriveError) as e:
         log.error("%s", e)
         return 1
+    finally:
+        check_seeding(cfg, "exit")
     return 1 if failed else 0
 
 
@@ -114,11 +126,13 @@ def main_gui() -> int:
 
     # Fail fast if qBittorrent is not reachable.
     try:
-        qbt.connect(cfg["host"], int(cfg["port"]))
+        client = qbt.connect(cfg["host"], int(cfg["port"]))
     except qbt.QbtError as e:
         log.error("%s", e)
         QMessageBox.critical(None, APP_NAME, str(e))
         return 1
+    check_seeding(cfg, "launch", client)
+    app.aboutToQuit.connect(lambda: check_seeding(cfg, "exit"))
 
     win = QWidget()
     win.setWindowTitle(f"{APP_NAME}  -  qBittorrent {cfg['host']}:{cfg['port']}")
@@ -146,7 +160,7 @@ def main_gui() -> int:
     # --- Source tab -------------------------------------------------------
     source = QWidget()
     url_edit = QLineEdit()
-    url_edit.setPlaceholderText("Google Drive folder link (contains A and B)  -  Enter to run")
+    url_edit.setPlaceholderText("Source link  -  Enter to run")
     go = QPushButton("Run")
     out = QPlainTextEdit(readOnly=True)
     out.setFont(QFont("Consolas" if sys.platform == "win32" else "Monospace", 9))

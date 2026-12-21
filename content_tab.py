@@ -107,7 +107,7 @@ class ContentTab(QWidget):
 
     # ----------------------------------------------------------- torrents --
     def refresh(self):
-        torrents = self._call(lambda c: c.torrents_info())
+        torrents = self._call(lambda c: qbt.own_torrents(c))
         if torrents is None:
             return
         keep = self._hash
@@ -173,10 +173,19 @@ class ContentTab(QWidget):
             return
         name = self.torrents.currentItem().text()
         checked = {it.data(INDEX): it.checkState() == Qt.Checked for it in self._items()}
-        res = self._call(lambda c: qbt.apply_selection(c, self._hash, checked))
+        n = sum(checked.values())
+        h = self._hash
+
+        def apply(c):
+            res = qbt.apply_selection(c, h, checked)
+            # Start only with something selected; an empty selection would just seed.
+            (c.torrents_start if n else c.torrents_stop)(torrent_hashes=h)
+            return res
+
+        res = self._call(apply)
         if res is None:
             return
         on, off = res
-        n = sum(checked.values())
-        log.info("CONTENT %s: %d file(s) selected (+%d / -%d)", name, n, on, off)
-        self.summary.setText(f"Applied: {n} file(s) selected in qBittorrent  (+{on} / -{off})")
+        action = "started" if n else "stopped (nothing selected)"
+        log.info("CONTENT %s: %d file(s) selected (+%d / -%d), %s", name, n, on, off, action)
+        self.summary.setText(f"Applied: {n} file(s) selected  (+{on} / -{off})  -  {action}")
