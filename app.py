@@ -166,6 +166,10 @@ def main_gui() -> int:
     tabs.addTab(content, "Content")
     tabs.currentChanged.connect(lambda i: tabs.widget(i) is content and content.refresh())
 
+    # --- Downloads tab (polls itself while visible) ------------------------
+    from downloads_tab import DownloadsTab
+    tabs.addTab(DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"]))), "Downloads")
+
     for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ...
         QShortcut(QKeySequence(f"Ctrl+{i + 1}"), win,
                   activated=lambda i=i: tabs.setCurrentIndex(i))
