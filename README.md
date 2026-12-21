@@ -40,11 +40,12 @@ Go to Tools → Options:
 ## 5. Run
 Start `OneClick.exe` / `OneClick-x86_64.AppImage`. Set the Root directory (Browse), paste the Source link, press Save.
 Other tabs unlock once a Root directory is saved.
+Drive folder `A/<folder>` files are copied into `Root/<bios>` (per `locations.json`); folder `B` torrents go to qBittorrent.
+Folders marked `THJ` show "Action Required": Launch runs `Root/tools/launchers/<launcher>`, Done marks it ✓.
 
 ## Files (next to the exe/AppImage)
 - `Sources/`: sources
 - `oneclick.log`: rotating log (1 MB × 4)
 - `oneclick.json`: saved Root directory (`save_path`); optionally `host`, `port`, `sources_dir`.
-- `locations.json`: entry title → folder
 
 Entries added by the Source tab are tagged `OneClick`. 

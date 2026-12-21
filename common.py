@@ -4,9 +4,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import subprocess
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import NamedTuple
 
 APP_NAME = "OneClick"
 
@@ -79,8 +82,25 @@ class LocationsError(Exception):
     pass
 
 
-def load_locations() -> dict[str, str]:
-    """Read locations.json: {"entry title": "relative/folder"}. Missing file -> {}.
+class Location(NamedTuple):
+    folder: str   # relative folder under the Root directory, e.g. "gc"
+    bios: str     # second field, relative to Root: "/bios/dc" -> "bios/dc"; "" if blank
+    extra: str    # third field, e.g. "THJ"; "" if blank
+    launcher: str = ""  # fourth field: script in Root/tools/launchers, e.g. "rpcs3.sh"
+
+    @property
+    def needs_action(self) -> bool:
+        return self.extra.upper() == "THJ"
+
+    @property
+    def label(self) -> str:
+        """Short display name: 'ps3' -> 'PS3', 'xbox360/roms' -> 'XBOX360'."""
+        return self.folder.split("/")[0].upper()
+
+
+def load_locations() -> dict[str, Location]:
+    """Read locations.json: {"entry title": ["folder", "bios", "extra", "launcher"]}.
+    Missing trailing fields (or a plain "folder" string) count as "". Missing file -> {}.
     Raises LocationsError with a precise message on any mistake."""
     try:
         text = LOCATIONS_PATH.read_text(encoding="utf-8-sig")
@@ -94,23 +114,85 @@ def load_locations() -> dict[str, str]:
         raise LocationsError(f"{LOCATIONS_PATH.name} must be one {{...}} object of title: folder")
 
     out, seen = {}, {}
-    for title, folder in data.items():
-        if not isinstance(folder, str) or not folder.strip():
+    for title, value in data.items():
+        if isinstance(value, str):
+            value = [value]
+        if (not isinstance(value, list) or not 1 <= len(value) <= 4
+                or not all(isinstance(v, str) for v in value)):
+            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' must be "
+                                 '["folder", "bios", "extra", "launcher"] (blanks are "")')
+        folder, bios, extra, launcher = (value + ["", "", ""])[:4]
+        launcher = launcher.strip()
+        if launcher and (launcher in (".", "..") or any(c in launcher for c in '/\\:')):
+            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' launcher '{launcher}' must "
+                                 "be a plain file name (it lives in Root/tools/launchers)")
+        if not folder.strip():
             raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' needs a folder name")
-        folder = folder.strip().replace("\\", "/").strip("/")
-        parts = folder.split("/")
-        if Path(folder).is_absolute() or ":" in folder or ".." in parts or "" in parts:
-            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' -> '{folder}' must be a "
-                                 "plain relative folder (no drive, no '..')")
+        folder = _rel_folder(title, folder)
+        bios = _rel_folder(title, bios) if bios.strip() else ""
         key = title.strip().casefold()
         if key in seen:
             raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' duplicates '{seen[key]}'")
         seen[key] = title
-        out[title.strip()] = folder
+        out[title.strip()] = Location(folder, bios, extra.strip(), launcher)
     return out
 
 
-def location_for(title: str, locations: dict[str, str]) -> str | None:
+LAUNCHERS_SUBDIR = Path("tools", "launchers")
+
+
+def launch_tool(root: str, script: str) -> Path:
+    """Start Root/tools/launchers/<script> detached. .sh runs through bash.
+    Output goes to launch_<script>.log next to the app. Returns the script path."""
+    path = Path(root) / LAUNCHERS_SUBDIR / script
+    if not path.is_file():
+        raise FileNotFoundError(f"Launcher not found: {path}")
+
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        # Undo the bundle's library/Qt paths so the launched emulator uses the system's.
+        orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if orig is not None:
+            env["LD_LIBRARY_PATH"] = orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+        for k in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+            env.pop(k, None)
+
+    if path.suffix.lower() == ".sh":
+        bash = shutil.which("bash")
+        if not bash:
+            raise FileNotFoundError(f"bash not found; needed to run {script}")
+        cmd = [bash, str(path)]
+    else:
+        cmd = [str(path)]
+
+    out = open(APP_DIR / f"launch_{path.stem}.log", "wb")
+    kwargs = {"cwd": path.parent, "env": env, "stdin": subprocess.DEVNULL,
+              "stdout": out, "stderr": subprocess.STDOUT}
+    if os.name == "nt":
+        kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
+                                   | subprocess.CREATE_NEW_PROCESS_GROUP)
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    finally:
+        out.close()  # the child keeps its own handle
+    return path
+
+
+def _rel_folder(title: str, raw: str) -> str:
+    """'/bios/dc' -> 'bios/dc'. Must stay inside the Root directory."""
+    p = raw.strip().replace("\\", "/").strip("/")
+    parts = p.split("/")
+    if not p or ":" in p or ".." in parts or "" in parts or "." in parts:
+        raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' -> '{raw}' must be a "
+                             "plain relative folder (no drive, no '..')")
+    return p
+
+
+def location_for(title: str, locations: dict[str, Location]) -> Location | None:
     """Exact title (case-insensitive) first; else the longest key contained in
     the title, so 'Game Boy Color' never falls into 'Game Boy'."""
     t = title.strip().casefold()

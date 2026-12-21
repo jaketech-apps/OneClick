@@ -69,10 +69,10 @@ def list_folder(folder_id: str, resource_key: str | None = None) -> list[Entry]:
         Entry(fid, html.unescape(title).strip(), "/folders/" in href)
         for fid, href, title in _ENTRY_RE.findall(text)
     ]
-    if not entries and "flip-entry" not in text:
+    # An empty public folder still has the "flip-entries" container.
+    if not entries and "flip-entries" not in text:
         raise DriveError(
-            "Folder is empty, not public, or Drive changed its page format "
-            f"(folder id {folder_id})."
+            f"Folder not public, or Drive changed its page format (folder id {folder_id})."
         )
     log.debug("Drive folder %s: %d entries", folder_id, len(entries))
     return entries
@@ -89,16 +89,36 @@ def find_subfolder(entries: list[Entry], name: str) -> Entry:
     raise DriveError(f"Subfolder '{name}' not found (folders present: {names})")
 
 
-def download_file(file_id: str, dest: Path) -> None:
+def download_file(file_id: str, dest: Path, torrent: bool = True) -> int:
+    """Stream a Drive file to dest (via dest.part, then replace). With
+    torrent=True the content must be a bencoded dict. Returns bytes written."""
     url = "https://drive.usercontent.google.com/download?" + urllib.parse.urlencode(
         {"id": file_id, "export": "download", "confirm": "t"}
     )
-    data = _get(url)
-    if data[:1] != b"d":  # every .torrent is a bencoded dict
-        raise DriveError(f"Download of {dest.name} did not return a torrent (got HTML/quota page?)")
     tmp = dest.with_suffix(dest.suffix + ".part")
-    tmp.write_bytes(data)
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r, open(tmp, "wb") as f:
+            first = r.read(64 * 1024)
+            ctype = r.headers.get("Content-Type", "")
+            if torrent and first[:1] != b"d":  # every .torrent is a bencoded dict
+                raise DriveError(f"{dest.name}: not a torrent (got HTML/quota page?)")
+            if "text/html" in ctype and first.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
+                raise DriveError(f"{dest.name}: Drive returned a web page instead of the file "
+                                 "(quota exceeded or not shared publicly?)")
+            f.write(first)
+            n = len(first)
+            while chunk := r.read(1024 * 1024):
+                f.write(chunk)
+                n += len(chunk)
+    except DriveError:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as e:  # noqa: BLE001
+        tmp.unlink(missing_ok=True)
+        raise DriveError(f"Download of {dest.name} failed: {e}") from e
     tmp.replace(dest)
+    return n
 
 
 def safe_filename(name: str) -> str:

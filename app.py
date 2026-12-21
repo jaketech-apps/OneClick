@@ -1,4 +1,5 @@
-"""OneClick - Drive folder B -> Sources/ -> qBittorrent (all files disabled).
+"""OneClick - Drive folder A -> Root/<bios paths>;
+folder B -> Sources/ -> qBittorrent (all files disabled).
 
 GUI:       oneclick
 Headless:  oneclick <drive-folder-url>
@@ -11,29 +12,106 @@ from pathlib import Path
 
 import gdrive
 import qbt
-from common import (APP_NAME, LOCATIONS_PATH, LOG_PATH, LocationsError, load_config,
+from common import (APP_NAME, LAUNCHERS_SUBDIR, LOCATIONS_PATH, LOG_PATH, LocationsError,
+                    launch_tool, load_config,
                     load_locations, save_path, save_setting, setup_logging, sources_dir)
 
 log = setup_logging()
 
 
-def run_job(cfg: dict, url: str) -> tuple[int, int, int]:
+def sync_folder_a(drive_root: list, root_dir: Path, on_action=None) -> tuple[int, int]:
+    """Folder A: every subfolder found in A is looked up in locations.json by its
+    folder name ('xbox360/roms' is reached by walking into 'xbox360').
+    - files directly inside it are downloaded into Root/<bios>
+    - a THJ entry calls on_action(loc) (an 'Action Required' prompt)
+    Returns (files copied, failures)."""
+    try:
+        locations = load_locations()
+    except LocationsError as e:
+        log.error("Folder A skipped: %s", e)
+        return 0, 1
+    try:
+        a = gdrive.find_subfolder(drive_root, "A")
+    except gdrive.DriveError as e:
+        log.warning("Folder A skipped: %s", e)
+        return 0, 0
+
+    by_folder = {loc.folder.casefold(): loc for loc in locations.values()}
+    stats = {"done": 0, "failed": 0}
+    written: dict[Path, str] = {}
+
+    def copy_files(src: gdrive.Entry, path: str, loc) -> None:
+        items = gdrive.list_folder(src.id)
+        for sub in (e for e in items if e.is_folder):
+            log.warning("A/%s/%s: subfolder skipped (only files are copied)", path, sub.name)
+        files = [e for e in items if not e.is_folder]
+        if not files:
+            return
+        if not loc.bios:
+            log.warning("A/%s: %d file(s) but no bios path in %s; skipped",
+                        path, len(files), LOCATIONS_PATH.name)
+            return
+        dest_dir = root_dir / loc.bios
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for e in files:
+            dest = dest_dir / gdrive.safe_filename(e.name)
+            if dest in written:
+                log.warning("%s: also in A/%s, overwritten by A/%s", dest.name, written[dest], path)
+            try:
+                n = gdrive.download_file(e.id, dest, torrent=False)
+                written[dest] = path
+                stats["done"] += 1
+                log.info("A/%s/%s -> %s  (%s bytes)", path, e.name, dest, f"{n:,}")
+            except (gdrive.DriveError, OSError) as ex:
+                log.error("A/%s/%s: %s", path, e.name, ex)
+                stats["failed"] += 1
+
+    def walk(entries: list, prefix: str) -> None:
+        for e in entries:
+            if not e.is_folder:
+                log.warning("A/%s%s: file outside a known subfolder; skipped", prefix, e.name)
+                continue
+            path = prefix + e.name
+            key = path.casefold()
+            loc = by_folder.get(key)
+            if loc is not None:
+                copy_files(e, path, loc)
+                if loc.needs_action:
+                    log.warning("%s: Action Required", loc.label)
+                    if on_action:
+                        on_action(loc)
+            elif any(k.startswith(key + "/") for k in by_folder):
+                walk(gdrive.list_folder(e.id), path + "/")
+            else:
+                log.warning("A/%s: not in %s; skipped", path, LOCATIONS_PATH.name)
+
+    walk(gdrive.list_folder(a.id), "")
+    log.info("Folder A: %d file(s) copied, %d failed", stats["done"], stats["failed"])
+    return stats["done"], stats["failed"]
+
+
+def run_job(cfg: dict, url: str, on_action=None) -> tuple[int, int, int]:
     """Whole workflow. Returns (added, skipped, failed)."""
+    target = save_path(cfg)
+    if not target:
+        raise qbt.QbtError("No valid Root directory saved")
     client = qbt.connect(cfg["host"], int(cfg["port"]))
     qbt.preflight(client)
 
     fid, rkey = gdrive.parse_folder_url(url)
     root = gdrive.list_folder(fid, rkey)
+    _, a_failed = sync_folder_a(root, Path(target), on_action)
+
     b = gdrive.find_subfolder(root, "B")
     torrents = [e for e in gdrive.list_folder(b.id) if not e.is_folder
                 and e.name.lower().endswith(".torrent")]
     log.info("Folder B: %d .torrent file(s)", len(torrents))
 
     dest = sources_dir(cfg)
-    target = save_path(cfg)
     dest.mkdir(parents=True, exist_ok=True)
 
-    added = skipped = failed = 0
+    added = skipped = 0
+    failed = a_failed
     for e in torrents:
         path = dest / gdrive.safe_filename(e.name)
         try:
@@ -81,7 +159,7 @@ def main_gui() -> int:
     from PySide6.QtCore import QObject, Qt, QThread, Signal
     from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
     from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QLabel, QLineEdit,
-                                   QMessageBox, QSizePolicy,
+                                   QHBoxLayout, QMessageBox, QSizePolicy,
                                    QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout,
                                    QWidget)
 
@@ -99,6 +177,7 @@ def main_gui() -> int:
 
     class Worker(QThread):
         finished_ok = Signal(bool)
+        action = Signal(str, str)   # label, launcher script (queued to the GUI thread)
 
         def __init__(self, cfg, url):
             super().__init__()
@@ -106,7 +185,8 @@ def main_gui() -> int:
 
         def run(self):
             try:
-                _, _, failed = run_job(self.cfg, self.url)
+                _, _, failed = run_job(self.cfg, self.url,
+                                       lambda loc: self.action.emit(loc.label, loc.launcher))
                 self.finished_ok.emit(failed == 0)
             except Exception as e:  # noqa: BLE001
                 log.error("%s", e)
@@ -183,10 +263,53 @@ def main_gui() -> int:
     form.addWidget(go, 0, 3, 2, 1)   # spans both rows
     go.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
     form.setColumnStretch(1, 1)
+    actions = QVBoxLayout()            # "PS3: Action Required  [Launch] [Done]" rows
+    actions.setSpacing(2)
     lay = QVBoxLayout(source)
     lay.addLayout(form)
+    lay.addLayout(actions)
     lay.addWidget(out, 1)
     tabs.addTab(source, "Source")
+
+    def clear_actions():
+        while actions.count():
+            item = actions.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def add_action(label: str, launcher: str):
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        text = QLabel(f"{label}: Action Required")
+        text.setStyleSheet("color: #d7ba7d; font-weight: bold;")
+        text.setMinimumWidth(200)   # keeps Launch/Done aligned across rows
+        launch = QPushButton("Launch")
+        finish = QPushButton("Done")
+        if not launcher:
+            launch.setEnabled(False)
+            launch.setToolTip(f"No launcher set for {label} in {LOCATIONS_PATH.name}")
+        else:
+            launch.setToolTip(str(Path(cfg["save_path"]) / LAUNCHERS_SUBDIR / launcher))
+
+        def do_launch():
+            try:
+                path = launch_tool(cfg["save_path"], launcher)
+                log.info("Launched %s", path)
+            except OSError as e:
+                log.error("%s: %s", label, e)
+
+        def do_done():
+            text.setText(f"{label}: Action Required  ✓")
+            text.setStyleSheet("color: #6fcf7f; font-weight: bold;")
+
+        launch.clicked.connect(do_launch)
+        finish.clicked.connect(do_done)
+        h.addWidget(text)
+        h.addWidget(launch)
+        h.addWidget(finish)
+        h.addStretch(1)
+        actions.addWidget(row)
 
     def pick_root():
         d = QFileDialog.getExistingDirectory(win, "Root directory", root_edit.text() or "")
@@ -258,8 +381,10 @@ def main_gui() -> int:
         if not url:
             return
         busy(True)
+        clear_actions()
         w = Worker(cfg, url)
         w.finished_ok.connect(done)
+        w.action.connect(add_action)
         state["w"] = w
         w.start()
 
