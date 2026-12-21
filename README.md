@@ -38,12 +38,15 @@ Go to Tools → Options:
 3. Click Apply. Keep qBittorrent running.
 
 ## 5. Run
-Start `OneClick.exe` / `OneClick-x86_64.AppImage`, paste the public Drive folder link (the folder holding `A` and `B`), and press Enter.
-The `.torrent` files from `B` go into `Sources/`. They are added to qBittorrent stopped, with every file set to *Do not download*.
-
-Headless: `OneClick <drive-folder-url>`
+Start `OneClick.exe` / `OneClick-x86_64.AppImage`
 
 ## Files (next to the exe/AppImage)
 - `Sources/`: downloaded .torrent files
 - `oneclick.log`: rotating log (1 MB × 4)
-- `oneclick.json`: optional config: `host`, `port`, `sources_dir`, plus the last link used
+- `oneclick.json`: optional, create it yourself to override `host`, `port`, `sources_dir`, `save_path`.
+  `save_path` is where qBittorrent stores the content. Leave it unset to use qBittorrent's default folder.
+  ```json
+  { "save_path": "D:/Torrents" }
+  ```
+
+Each qBittorrent entry is renamed to the deepest folder that holds all of its files (`A/B/C/...` → `C`).

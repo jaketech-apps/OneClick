@@ -145,8 +145,24 @@ def _wait_for_files(client, thash: str, expected: int, timeout: float = 20.0) ->
     raise QbtError(f"File list of {thash} not available within {timeout:.0f}s")
 
 
-def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
-    """Add a .torrent stopped, set every file to 'Do not download', verify.
+def deepest_common_folder(file_names: list[str]) -> str | None:
+    """'A/B/C/x', 'A/B/C/d/y' -> 'C'. None if the files share no folder."""
+    dirs = [n.replace("\\", "/").split("/")[:-1] for n in file_names]
+    if not dirs:
+        return None
+    common = dirs[0]
+    for d in dirs[1:]:
+        i = 0
+        while i < min(len(common), len(d)) and common[i] == d[i]:
+            i += 1
+        common = common[:i]
+    return common[-1] if common else None
+
+
+def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
+                             save_path: str | None = None) -> str:
+    """Add a .torrent stopped, set every file to 'Do not download', verify,
+    then rename the entry to its deepest common folder.
 
     Returns 'added' or 'skipped'. Raises QbtError on failure; on a failed
     verification the torrent is removed again (content files untouched).
@@ -158,7 +174,8 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
         return "skipped"
 
     tag = f"oneclick-tmp-{uuid.uuid4().hex[:12]}"
-    res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=tag)
+    extra = {"save_path": save_path, "use_auto_torrent_management": False} if save_path else {}
+    res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=tag, **extra)
     if isinstance(res, str) and res.strip().lower().startswith("fail"):
         client.torrents_delete_tags(tags=tag)
         raise QbtError(f"qBittorrent rejected {path.name}")
@@ -191,5 +208,14 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path) -> str:
         except Exception as e3:  # noqa: BLE001
             log.debug("Could not delete temp tag %s: %s", tag, e3)
 
-    log.info("ADDED %s: %d file(s), all disabled, stopped", name, len(ids))
+    new_name = deepest_common_folder([f["name"] for f in check])
+    if new_name and new_name != name:
+        try:
+            client.torrents_rename(torrent_hash=thash, new_torrent_name=new_name)
+            name = new_name
+        except Exception as e:  # noqa: BLE001 - cosmetic, files are already safe
+            log.warning("Could not rename %s to %s: %s", name, new_name, e)
+
+    where = save_path or "qBittorrent default folder"
+    log.info("ADDED %s: %d file(s), all disabled, stopped -> %s", name, len(ids), where)
     return "added"

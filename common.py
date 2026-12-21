@@ -29,7 +29,7 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8080,
     "sources_dir": "Sources",  # relative to APP_DIR, or absolute
-    "last_drive_url": "",
+    "save_path": "",           # where qBittorrent stores content; "" = qBittorrent default
 }
 
 
@@ -44,16 +44,17 @@ def load_config() -> dict:
     return cfg
 
 
-def save_config(cfg: dict) -> None:
-    try:
-        CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    except OSError as e:
-        logging.getLogger(APP_NAME).warning("Could not save config: %s", e)
-
-
 def sources_dir(cfg: dict) -> Path:
     p = Path(cfg["sources_dir"])
     return p if p.is_absolute() else APP_DIR / p
+
+
+def save_path(cfg: dict) -> str | None:
+    raw = str(cfg.get("save_path") or "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    return str(p if p.is_absolute() else APP_DIR / p)
 
 
 def setup_logging() -> logging.Logger:

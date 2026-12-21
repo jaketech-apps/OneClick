@@ -10,7 +10,7 @@ import sys
 
 import gdrive
 import qbt
-from common import APP_NAME, LOG_PATH, load_config, save_config, setup_logging, sources_dir
+from common import APP_NAME, LOG_PATH, load_config, save_path, setup_logging, sources_dir
 
 log = setup_logging()
 
@@ -28,6 +28,7 @@ def run_job(cfg: dict, url: str) -> tuple[int, int, int]:
     log.info("Folder B: %d .torrent file(s)", len(torrents))
 
     dest = sources_dir(cfg)
+    target = save_path(cfg)
     dest.mkdir(parents=True, exist_ok=True)
 
     added = skipped = failed = 0
@@ -36,7 +37,7 @@ def run_job(cfg: dict, url: str) -> tuple[int, int, int]:
         try:
             gdrive.download_file(e.id, path)
             log.info("Downloaded %s", path.name)
-            if qbt.add_torrent_all_disabled(client, path) == "added":
+            if qbt.add_torrent_all_disabled(client, path, target) == "added":
                 added += 1
             else:
                 skipped += 1
@@ -122,7 +123,7 @@ def main_gui() -> int:
     win.setWindowTitle(f"{APP_NAME}  -  qBittorrent {cfg['host']}:{cfg['port']}")
     win.resize(820, 460)
 
-    url_edit = QLineEdit(cfg.get("last_drive_url", ""))
+    url_edit = QLineEdit()
     url_edit.setPlaceholderText("Google Drive folder link (contains A and B)  -  Enter to run")
     go = QPushButton("Run")
     out = QPlainTextEdit(readOnly=True)
@@ -153,8 +154,6 @@ def main_gui() -> int:
         url = url_edit.text().strip()
         if not url or state.get("w"):
             return
-        cfg["last_drive_url"] = url
-        save_config(cfg)
         go.setEnabled(False)
         url_edit.setEnabled(False)
         w = Worker(cfg, url)
