@@ -62,9 +62,10 @@ def main_cli(url: str) -> int:
 # ------------------------------------------------------------------ GUI ---
 def main_gui() -> int:
     from PySide6.QtCore import QObject, Qt, QThread, Signal
-    from PySide6.QtGui import QColor, QFont, QPalette
+    from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
     from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit, QMessageBox,
-                                   QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                                   QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout,
+                                   QWidget)
 
     class LogSignal(QObject):
         line = Signal(str, int)
@@ -121,8 +122,29 @@ def main_gui() -> int:
 
     win = QWidget()
     win.setWindowTitle(f"{APP_NAME}  -  qBittorrent {cfg['host']}:{cfg['port']}")
-    win.resize(820, 460)
+    win.resize(1000, 620)
 
+    # Browser-style tab strip: darker bar, rounded tabs, active tab joins the page.
+    tabs = QTabWidget(documentMode=True)
+    tabs.tabBar().setExpanding(False)
+    tabs.tabBar().setDrawBase(False)
+    tabs.setStyleSheet("""
+        QTabWidget::tab-bar { left: 6px; }
+        QTabBar { background: #141414; }
+        QTabBar::tab {
+            background: #252525; color: #9a9a9a;
+            min-width: 140px; padding: 7px 16px; margin: 6px 2px 0 0;
+            border-top-left-radius: 8px; border-top-right-radius: 8px;
+        }
+        QTabBar::tab:hover:!selected { background: #2e2e2e; color: #d4d4d4; }
+        QTabBar::tab:selected { background: #1e1e1e; color: #ffffff; }
+    """)
+    root = QVBoxLayout(win)
+    root.setContentsMargins(0, 0, 0, 0)
+    root.addWidget(tabs)
+
+    # --- Source tab -------------------------------------------------------
+    source = QWidget()
     url_edit = QLineEdit()
     url_edit.setPlaceholderText("Google Drive folder link (contains A and B)  -  Enter to run")
     go = QPushButton("Run")
@@ -133,9 +155,20 @@ def main_gui() -> int:
     top = QHBoxLayout()
     top.addWidget(url_edit, 1)
     top.addWidget(go)
-    lay = QVBoxLayout(win)
+    lay = QVBoxLayout(source)
     lay.addLayout(top)
     lay.addWidget(out, 1)
+    tabs.addTab(source, "Source")
+
+    # --- Content tab ------------------------------------------------------
+    from content_tab import ContentTab
+    content = ContentTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
+    tabs.addTab(content, "Content")
+    tabs.currentChanged.connect(lambda i: tabs.widget(i) is content and content.refresh())
+
+    for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ...
+        QShortcut(QKeySequence(f"Ctrl+{i + 1}"), win,
+                  activated=lambda i=i: tabs.setCurrentIndex(i))
 
     colors = {logging.WARNING: "#d7ba7d", logging.ERROR: "#f48771", logging.CRITICAL: "#ff4040"}
 

@@ -145,18 +145,46 @@ def _wait_for_files(client, thash: str, expected: int, timeout: float = 20.0) ->
     raise QbtError(f"File list of {thash} not available within {timeout:.0f}s")
 
 
-def deepest_common_folder(file_names: list[str]) -> str | None:
-    """'A/B/C/x', 'A/B/C/d/y' -> 'C'. None if the files share no folder."""
+def common_folder_parts(file_names: list[str]) -> list[str]:
+    """'A/B/C/x', 'A/B/C/d/y' -> ['A', 'B', 'C'] (deepest folder holding all)."""
     dirs = [n.replace("\\", "/").split("/")[:-1] for n in file_names]
     if not dirs:
-        return None
+        return []
     common = dirs[0]
     for d in dirs[1:]:
         i = 0
         while i < min(len(common), len(d)) and common[i] == d[i]:
             i += 1
         common = common[:i]
-    return common[-1] if common else None
+    return common
+
+
+def deepest_common_folder(file_names: list[str]) -> str | None:
+    """'A/B/C/x', 'A/B/C/d/y' -> 'C'. None if the files share no folder."""
+    parts = common_folder_parts(file_names)
+    return parts[-1] if parts else None
+
+
+def apply_selection(client: qbittorrentapi.Client, thash: str,
+                    checked: dict[int, bool]) -> tuple[int, int]:
+    """Make qBittorrent's selection match `checked` (file index -> selected).
+    Checked files at priority 0 go to Normal (1); files already selected keep
+    their priority. Unchecked files go to 0. Returns (n_selected, n_deselected)."""
+    files = client.torrents_files(torrent_hash=thash)
+    prio = {f.get("index", i): f["priority"] for i, f in enumerate(files)}
+    turn_on = [i for i, on in checked.items() if on and prio.get(i) == 0]
+    turn_off = [i for i, on in checked.items() if not on and prio.get(i, 0) != 0]
+    if turn_on:
+        client.torrents_file_priority(torrent_hash=thash, file_ids=turn_on, priority=1)
+    if turn_off:
+        client.torrents_file_priority(torrent_hash=thash, file_ids=turn_off, priority=0)
+
+    after = {f.get("index", i): f["priority"]
+             for i, f in enumerate(client.torrents_files(torrent_hash=thash))}
+    wrong = [i for i, on in checked.items() if (after.get(i, 0) != 0) != on]
+    if wrong:
+        raise QbtError(f"{len(wrong)} file(s) did not take the new selection")
+    return len(turn_on), len(turn_off)
 
 
 def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,

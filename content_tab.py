@@ -1,0 +1,182 @@
+"""Content tab: pick files of a qBittorrent entry and push the selection."""
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QSplitter,
+                               QVBoxLayout, QWidget)
+
+import qbt
+
+log = logging.getLogger("OneClick")
+
+INDEX = Qt.UserRole          # file index in the torrent
+SIZE = Qt.UserRole + 1       # file size in bytes
+HASH = Qt.UserRole           # torrent hash (left list)
+
+
+def human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return ""
+
+
+class ContentTab(QWidget):
+    def __init__(self, client_factory):
+        super().__init__()
+        self._client_factory = client_factory
+        self._client = None
+        self._hash = None
+
+        # Left: torrents
+        self.torrents = QListWidget()
+        self.torrents.setSortingEnabled(True)
+        self.torrents.currentItemChanged.connect(self._load_files)
+
+        # Right: ........ [filter]
+        # No bulk "check all": selecting everything could fill/brick a drive.
+        self.filter = QLineEdit(placeholderText="Filter  (all words, any order)")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setFixedWidth(280)
+        self.filter.textChanged.connect(self._apply_filter)
+        bar = QHBoxLayout()
+        bar.addStretch(1)
+        bar.addWidget(self.filter)
+
+        self.files = QListWidget()
+        self.files.itemChanged.connect(self._on_item_changed)
+
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addLayout(bar)
+        rl.addWidget(self.files, 1)
+
+        split = QSplitter()
+        split.addWidget(self.torrents)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 560])
+
+        # Bottom: centered Run + summary
+        self.run_btn = QPushButton("Run")
+        self.run_btn.setMinimumWidth(140)
+        self.run_btn.clicked.connect(self._run)
+        self.summary = QLabel("")
+        self.summary.setStyleSheet("color: #9a9a9a;")
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        bottom.addWidget(self.run_btn)
+        bottom.addStretch(1)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(split, 1)
+        lay.addWidget(self.summary, 0, Qt.AlignHCenter)
+        lay.addLayout(bottom)
+
+        QShortcut(QKeySequence("F5"), self, activated=self.refresh)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.filter.setFocus)
+        self._update_state()
+
+    # ------------------------------------------------------------ helpers --
+    def _qbt(self):
+        if self._client is None:
+            self._client = self._client_factory()
+        return self._client
+
+    def _call(self, fn):
+        """Run fn(client); on failure reconnect once, then report."""
+        try:
+            return fn(self._qbt())
+        except Exception:  # noqa: BLE001
+            self._client = None
+            try:
+                return fn(self._qbt())
+            except Exception as e:  # noqa: BLE001
+                log.error("Content: %s", e)
+                QMessageBox.critical(self, "OneClick", str(e))
+                return None
+
+    def _items(self):
+        return [self.files.item(i) for i in range(self.files.count())]
+
+    # ----------------------------------------------------------- torrents --
+    def refresh(self):
+        torrents = self._call(lambda c: c.torrents_info())
+        if torrents is None:
+            return
+        keep = self._hash
+        self.torrents.blockSignals(True)
+        self.torrents.clear()
+        for t in torrents:
+            it = QListWidgetItem(t["name"])
+            it.setData(HASH, t["hash"])
+            self.torrents.addItem(it)
+        self.torrents.blockSignals(False)
+        for i in range(self.torrents.count()):
+            if self.torrents.item(i).data(HASH) == keep:
+                self.torrents.setCurrentRow(i)  # reloads files
+                return
+        self._hash = None
+        self.files.clear()
+        self._update_state()
+
+    def _load_files(self, item, _prev=None):
+        self.files.blockSignals(True)
+        self.files.clear()
+        self._hash = item.data(HASH) if item else None
+        if self._hash:
+            files = self._call(lambda c: c.torrents_files(torrent_hash=self._hash))
+            if files:
+                prefix = "/".join(qbt.common_folder_parts([f["name"] for f in files]))
+                cut = len(prefix) + 1 if prefix else 0
+                for i, f in enumerate(files):
+                    it = QListWidgetItem(f["name"].replace("\\", "/")[cut:])
+                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                    it.setCheckState(Qt.Checked if f["priority"] else Qt.Unchecked)
+                    it.setData(INDEX, f.get("index", i))
+                    it.setData(SIZE, f["size"])
+                    self.files.addItem(it)
+        self.files.blockSignals(False)
+        self._apply_filter()
+
+    # -------------------------------------------------------------- files --
+    def _apply_filter(self):
+        words = self.filter.text().lower().split()
+        for it in self._items():
+            name = it.text().lower()
+            it.setHidden(not all(w in name for w in words))
+        self._update_state()
+
+    def _on_item_changed(self, _item):
+        self._update_state()
+
+    def _update_state(self):
+        items = self._items()
+        visible = [it for it in items if not it.isHidden()]
+        sel = [it for it in items if it.checkState() == Qt.Checked]
+        size = sum(it.data(SIZE) or 0 for it in sel)
+        self.summary.setText(
+            f"{len(sel)} of {len(items)} file(s) selected  -  {human(size)}"
+            + (f"   ({len(visible)} shown)" if len(visible) != len(items) else "")
+            if items else "")
+        self.run_btn.setEnabled(self._hash is not None and bool(items))
+
+    # ---------------------------------------------------------------- run --
+    def _run(self):
+        if not self._hash:
+            return
+        name = self.torrents.currentItem().text()
+        checked = {it.data(INDEX): it.checkState() == Qt.Checked for it in self._items()}
+        res = self._call(lambda c: qbt.apply_selection(c, self._hash, checked))
+        if res is None:
+            return
+        on, off = res
+        n = sum(checked.values())
+        log.info("CONTENT %s: %d file(s) selected (+%d / -%d)", name, n, on, off)
+        self.summary.setText(f"Applied: {n} file(s) selected in qBittorrent  (+{on} / -{off})")
