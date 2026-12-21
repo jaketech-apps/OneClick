@@ -1,9 +1,3 @@
-"""OneClick - Drive folder A -> Root/<bios paths>;
-folder B -> Sources/ -> qBittorrent (all files disabled).
-
-GUI:       oneclick
-Headless:  oneclick <drive-folder-url>
-"""
 from __future__ import annotations
 
 import logging
@@ -20,11 +14,6 @@ log = setup_logging()
 
 
 def sync_folder_a(drive_root: list, root_dir: Path, on_action=None) -> tuple[int, int]:
-    """Folder A: every subfolder found in A is looked up in locations.json by its
-    folder name ('xbox360/roms' is reached by walking into 'xbox360').
-    - files directly inside it are downloaded into Root/<bios>
-    - a THJ entry calls on_action(loc) (an 'Action Required' prompt)
-    Returns (files copied, failures)."""
     try:
         locations = load_locations()
     except LocationsError as e:
@@ -328,15 +317,41 @@ def main_gui() -> int:
     from downloads_tab import DownloadsTab
     tabs.addTab(DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"]))), "Downloads")
 
+    # --- ps3dec tab (needs the 'Sony - PlayStation 3' entry) ---------------
+    import ps3_tab
+    ps3 = ps3_tab.Ps3Tab(cfg)
+    ps3_index = tabs.addTab(ps3, "ps3dec")
+    app.aboutToQuit.connect(ps3.shutdown)
+
     for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ... (locked tabs ignored)
         QShortcut(QKeySequence(f"Ctrl+{i + 1}"), win,
                   activated=lambda i=i: tabs.isTabEnabled(i) and tabs.setCurrentIndex(i))
 
+    def ps3_present() -> bool:
+        try:
+            return ps3_tab.has_entry(qbt.connect(cfg["host"], int(cfg["port"])))
+        except Exception as e:  # noqa: BLE001
+            log.debug("PS3 entry check failed: %s", e)
+            return False
+
     def set_unlocked(on: bool):
         for i in range(1, tabs.count()):
+            if i == ps3_index:
+                continue
             tabs.setTabEnabled(i, on)
             tabs.setTabToolTip(i, "" if on else "Set a Root directory first")
+        update_ps3_lock()
 
+    def update_ps3_lock():
+        if ps3.worker:   # never lock a running decrypt
+            return
+        root_ok = save_path(cfg) is not None
+        on = root_ok and ps3_present()
+        tabs.setTabEnabled(ps3_index, on)
+        tabs.setTabToolTip(ps3_index, "" if on else (
+            f"Needs the '{ps3_tab.PS3_ENTRY}' entry" if root_ok else "Set a Root directory first"))
+
+    tabs.currentChanged.connect(lambda _i: update_ps3_lock())
     set_unlocked(save_path(cfg) is not None)
 
     colors = {logging.WARNING: "#d7ba7d", logging.ERROR: "#f48771", logging.CRITICAL: "#ff4040"}
@@ -392,6 +407,7 @@ def main_gui() -> int:
     def done(ok):
         state.pop("w").wait()
         busy(False)
+        update_ps3_lock()   # the PS3 entry may have just been added
         append("OK" if ok else f"Finished with errors - see {LOG_PATH}",
                logging.INFO if ok else logging.ERROR)
 

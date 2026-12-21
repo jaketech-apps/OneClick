@@ -141,16 +141,11 @@ def load_locations() -> dict[str, Location]:
 LAUNCHERS_SUBDIR = Path("tools", "launchers")
 
 
-def launch_tool(root: str, script: str) -> Path:
-    """Start Root/tools/launchers/<script> detached. .sh runs through bash.
-    Output goes to launch_<script>.log next to the app. Returns the script path."""
-    path = Path(root) / LAUNCHERS_SUBDIR / script
-    if not path.is_file():
-        raise FileNotFoundError(f"Launcher not found: {path}")
-
+def child_env() -> dict:
+    """Environment for external programs: when frozen, undo the bundle's
+    library/Qt paths so the child uses the system's."""
     env = os.environ.copy()
     if getattr(sys, "frozen", False):
-        # Undo the bundle's library/Qt paths so the launched emulator uses the system's.
         orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
         if orig is not None:
             env["LD_LIBRARY_PATH"] = orig
@@ -158,7 +153,17 @@ def launch_tool(root: str, script: str) -> Path:
             env.pop("LD_LIBRARY_PATH", None)
         for k in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
             env.pop(k, None)
+    return env
 
+
+def launch_tool(root: str, script: str) -> Path:
+    """Start Root/tools/launchers/<script> detached. .sh runs through bash.
+    Output goes to launch_<script>.log next to the app. Returns the script path."""
+    path = Path(root) / LAUNCHERS_SUBDIR / script
+    if not path.is_file():
+        raise FileNotFoundError(f"Launcher not found: {path}")
+
+    env = child_env()
     if path.suffix.lower() == ".sh":
         bash = shutil.which("bash")
         if not bash:
