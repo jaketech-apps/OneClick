@@ -162,18 +162,27 @@ def launch_tool(root: str, script: str) -> Path:
     path = Path(root) / LAUNCHERS_SUBDIR / script
     if not path.is_file():
         raise FileNotFoundError(f"Launcher not found: {path}")
+    return launch_program(path)
 
-    env = child_env()
+
+def launch_program(path: Path) -> Path:
+    """Start an exe / AppImage / .sh detached, in its own folder, with the
+    system environment. Output goes to launch_<name>.log next to the app."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Not found: {path}")
     if path.suffix.lower() == ".sh":
         bash = shutil.which("bash")
         if not bash:
-            raise FileNotFoundError(f"bash not found; needed to run {script}")
+            raise FileNotFoundError(f"bash not found; needed to run {path.name}")
         cmd = [bash, str(path)]
     else:
+        if os.name != "nt" and not os.access(path, os.X_OK):
+            raise PermissionError(f"Not executable (chmod +x {path})")
         cmd = [str(path)]
 
     out = open(APP_DIR / f"launch_{path.stem}.log", "wb")
-    kwargs = {"cwd": path.parent, "env": env, "stdin": subprocess.DEVNULL,
+    kwargs = {"cwd": path.parent, "env": child_env(), "stdin": subprocess.DEVNULL,
               "stdout": out, "stderr": subprocess.STDOUT}
     if os.name == "nt":
         kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
