@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QVBoxLayout, QWidget)
 
 import qbt
+from common import LocationsError, load_locations
 
 log = logging.getLogger("OneClick")
 
@@ -27,9 +28,10 @@ def human(n: float) -> str:
 
 
 class ContentTab(QWidget):
-    def __init__(self, client_factory):
+    def __init__(self, client_factory, root_getter):
         super().__init__()
         self._client_factory = client_factory
+        self._root_getter = root_getter   # -> current Root directory
         self._client = None
         self._hash = None
 
@@ -133,10 +135,9 @@ class ContentTab(QWidget):
         if self._hash:
             files = self._call(lambda c: c.torrents_files(torrent_hash=self._hash))
             if files:
-                prefix = "/".join(qbt.common_folder_parts([f["name"] for f in files]))
-                cut = len(prefix) + 1 if prefix else 0
+                shown = qbt.short_names([f["name"] for f in files], item.text())
                 for i, f in enumerate(files):
-                    it = QListWidgetItem(f["name"].replace("\\", "/")[cut:])
+                    it = QListWidgetItem(shown[i])
                     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                     it.setCheckState(Qt.Checked if f["priority"] else Qt.Unchecked)
                     it.setData(INDEX, f.get("index", i))
@@ -175,6 +176,21 @@ class ContentTab(QWidget):
         checked = {it.data(INDEX): it.checkState() == Qt.Checked for it in self._items()}
         n = sum(checked.values())
         h = self._hash
+        dest = None
+
+        if n:
+            # Route first: if this fails (e.g. no location), nothing has changed yet.
+            try:
+                locations = load_locations()
+            except LocationsError as e:
+                log.error("Content: %s", e)
+                QMessageBox.critical(self, "OneClick", str(e))
+                return
+            selected = [i for i, on in checked.items() if on]
+            dest = self._call(lambda c: qbt.route_and_flatten(
+                c, h, self._root_getter(), locations, selected))
+            if dest is None:
+                return
 
         def apply(c):
             res = qbt.apply_selection(c, h, checked)
@@ -186,6 +202,7 @@ class ContentTab(QWidget):
         if res is None:
             return
         on, off = res
-        action = "started" if n else "stopped (nothing selected)"
+        action = f"started -> {dest}" if n else "stopped (nothing selected)"
         log.info("CONTENT %s: %d file(s) selected (+%d / -%d), %s", name, n, on, off, action)
+        self._load_files(self.torrents.currentItem())  # show the flattened names
         self.summary.setText(f"Applied: {n} file(s) selected  (+{on} / -{off})  -  {action}")

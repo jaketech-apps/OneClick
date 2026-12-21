@@ -197,21 +197,17 @@ class DownloadsTab(QWidget):
             ch.setFlags(Qt.NoItemFlags)
             return
 
-        prefix = _common_prefix([f["name"] for f in files])
+        shown = dict(zip((f.get("index", i) for i, f in enumerate(files)),
+                         qbt.short_names([f["name"] for f in files], item.text(COL_NAME))))
         for idx, f in selected:
             ch = existing.get(idx)
             if ch is None:
                 ch = QTreeWidgetItem(item)
                 ch.setData(COL_NAME, KEY, idx)
-            ch.setText(COL_NAME, f["name"].replace("\\", "/")[len(prefix):])
+            ch.setText(COL_NAME, shown[idx])
             ch.setData(COL_PROGRESS, PROGRESS, float(f["progress"]))
             ch.setText(COL_SIZE, human(f["size"]))
             ch.setText(COL_STATUS, "Done" if f["progress"] >= 1 else "")
-
-
-def _common_prefix(names: list[str]) -> str:
-    parts = qbt.common_folder_parts(names)
-    return "/".join(parts) + "/" if parts else ""
 
 
 def _eta(sec: int) -> str:

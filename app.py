@@ -319,7 +319,8 @@ def main_gui() -> int:
 
     # --- Content tab ------------------------------------------------------
     from content_tab import ContentTab
-    content = ContentTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
+    content = ContentTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])),
+                         lambda: cfg["save_path"])
     tabs.addTab(content, "Content")
     tabs.currentChanged.connect(lambda i: tabs.widget(i) is content and content.refresh())
 

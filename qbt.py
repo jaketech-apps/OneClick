@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 import uuid
 from pathlib import Path
@@ -184,6 +185,82 @@ def stop_seeding(client: qbittorrentapi.Client) -> list[str]:
         for t in seeding:
             log.info("STOPPED %s (finished, was seeding)", t["name"])
     return [t["name"] for t in seeding]
+
+
+def short_names(names: list[str], entry: str) -> list[str]:
+    """File paths as shown to the user: relative to the entry's own folder
+    ('A/B/Nintendo - Game Boy/sub/x' -> 'sub/x', flattened 'x' stays 'x').
+    Falls back to stripping the deepest common folder when the entry name
+    does not appear in the paths."""
+    names = [n.replace("\\", "/") for n in names]
+    marker = f"/{entry}/"
+    if any(marker in "/" + n for n in names):
+        return [("/" + n).split(marker, 1)[1] if marker in "/" + n else n for n in names]
+    prefix = "/".join(common_folder_parts(names))
+    cut = len(prefix) + 1 if prefix else 0
+    return [n[cut:] for n in names]
+
+
+def _same_path(a: str, b: str) -> bool:
+    norm = lambda p: os.path.normcase(os.path.normpath(p))  # noqa: E731
+    return norm(a) == norm(b)
+
+
+def route_and_flatten(client: qbittorrentapi.Client, thash: str, root: str,
+                      locations: dict, selected: list[int]) -> Path:
+    """Send the entry to Root/roms/<folder from locations.json> and rename each
+    selected file to its bare name, so it lands directly in that folder.
+    Raises QbtError if the entry's title has no location."""
+    from common import location_for  # local import: common is GUI/CLI shared
+
+    info = client.torrents_info(torrent_hashes=thash)
+    if not info:
+        raise QbtError("Entry no longer in qBittorrent")
+    t = info[0]
+    loc = location_for(t["name"], locations)
+    if loc is None:
+        raise QbtError(f"No location for '{t['name']}' in locations.json; not started")
+
+    dest = Path(root) / "roms" / loc.folder
+    dest.mkdir(parents=True, exist_ok=True)
+    if not _same_path(t["save_path"], str(dest)):
+        client.torrents_set_auto_management(enable=False, torrent_hashes=thash)
+        client.torrents_set_location(location=str(dest), torrent_hashes=thash)
+        log.info("%s -> %s", t["name"], dest)
+
+    files = client.torrents_files(torrent_hash=thash)
+    by_index = {f.get("index", i): f["name"].replace("\\", "/") for i, f in enumerate(files)}
+    short = dict(zip(by_index, short_names(list(by_index.values()), t["name"])))
+    used = {n.casefold() for n in by_index.values()}
+    wanted = {}
+    for idx in selected:
+        name = by_index.get(idx)
+        if not name or "/" not in name:
+            continue
+        base = name.rsplit("/", 1)[1]
+        target = base
+        if base.casefold() in used:
+            # Name clash: keep the smallest subfolder path below the entry's folder.
+            target = short[idx]
+            if target == name or target.casefold() in used:
+                continue
+            log.warning("%s: another file already has that name; kept as %s", base, target)
+        client.torrents_rename_file(torrent_hash=thash, old_path=name, new_path=target)
+        used.discard(name.casefold())
+        used.add(target.casefold())
+        wanted[idx] = target
+
+    # Renames are applied asynchronously; confirm before the download starts.
+    deadline = time.monotonic() + 10
+    while wanted and time.monotonic() < deadline:
+        now = {f.get("index", i): f["name"].replace("\\", "/")
+               for i, f in enumerate(client.torrents_files(torrent_hash=thash))}
+        wanted = {i: n for i, n in wanted.items() if now.get(i) != n}
+        if wanted:
+            time.sleep(0.2)
+    if wanted:
+        raise QbtError(f"{len(wanted)} file(s) could not be moved out of their subfolders")
+    return dest
 
 
 def apply_selection(client: qbittorrentapi.Client, thash: str,
