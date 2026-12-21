@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 
 import gdrive
 import qbt
-from common import APP_NAME, LOG_PATH, load_config, save_path, setup_logging, sources_dir
+from common import (APP_NAME, LOCATIONS_PATH, LOG_PATH, LocationsError, load_config,
+                    load_locations, save_path, save_setting, setup_logging, sources_dir)
 
 log = setup_logging()
 
@@ -60,6 +62,9 @@ def check_seeding(cfg: dict, when: str, client=None) -> None:
 # ------------------------------------------------------------------ CLI ---
 def main_cli(url: str) -> int:
     cfg = load_config()
+    if not save_path(cfg):
+        log.error("No valid Root directory saved. Set one in the GUI first (Source tab).")
+        return 1
     check_seeding(cfg, "launch")
     try:
         _, _, failed = run_job(cfg, url)
@@ -75,7 +80,8 @@ def main_cli(url: str) -> int:
 def main_gui() -> int:
     from PySide6.QtCore import QObject, Qt, QThread, Signal
     from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
-    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit, QMessageBox,
+    from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QLabel, QLineEdit,
+                                   QMessageBox, QSizePolicy,
                                    QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout,
                                    QWidget)
 
@@ -159,20 +165,34 @@ def main_gui() -> int:
 
     # --- Source tab -------------------------------------------------------
     source = QWidget()
-    url_edit = QLineEdit()
-    url_edit.setPlaceholderText("Source link  -  Enter to run")
-    go = QPushButton("Run")
+    url_edit = QLineEdit(placeholderText="Source link")
+    root_edit = QLineEdit(cfg.get("save_path") or "", placeholderText="Root directory")
+    browse = QPushButton("Browse")
+    go = QPushButton("Save")
+    go.setMinimumWidth(90)
     out = QPlainTextEdit(readOnly=True)
     out.setFont(QFont("Consolas" if sys.platform == "win32" else "Monospace", 9))
     out.setMaximumBlockCount(5000)
 
-    top = QHBoxLayout()
-    top.addWidget(url_edit, 1)
-    top.addWidget(go)
+    form = QGridLayout()
+    form.addWidget(QLabel("Source"), 0, 0)
+    form.addWidget(url_edit, 0, 1, 1, 2)
+    form.addWidget(QLabel("Root"), 1, 0)
+    form.addWidget(root_edit, 1, 1)
+    form.addWidget(browse, 1, 2)
+    form.addWidget(go, 0, 3, 2, 1)   # spans both rows
+    go.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+    form.setColumnStretch(1, 1)
     lay = QVBoxLayout(source)
-    lay.addLayout(top)
+    lay.addLayout(form)
     lay.addWidget(out, 1)
     tabs.addTab(source, "Source")
+
+    def pick_root():
+        d = QFileDialog.getExistingDirectory(win, "Root directory", root_edit.text() or "")
+        if d:
+            root_edit.setText(str(Path(d)))
+    browse.clicked.connect(pick_root)
 
     # --- Content tab ------------------------------------------------------
     from content_tab import ContentTab
@@ -184,9 +204,16 @@ def main_gui() -> int:
     from downloads_tab import DownloadsTab
     tabs.addTab(DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"]))), "Downloads")
 
-    for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ...
+    for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ... (locked tabs ignored)
         QShortcut(QKeySequence(f"Ctrl+{i + 1}"), win,
-                  activated=lambda i=i: tabs.setCurrentIndex(i))
+                  activated=lambda i=i: tabs.isTabEnabled(i) and tabs.setCurrentIndex(i))
+
+    def set_unlocked(on: bool):
+        for i in range(1, tabs.count()):
+            tabs.setTabEnabled(i, on)
+            tabs.setTabToolTip(i, "" if on else "Set a Root directory first")
+
+    set_unlocked(save_path(cfg) is not None)
 
     colors = {logging.WARNING: "#d7ba7d", logging.ERROR: "#f48771", logging.CRITICAL: "#ff4040"}
 
@@ -201,12 +228,36 @@ def main_gui() -> int:
 
     state = {}
 
-    def start():
-        url = url_edit.text().strip()
-        if not url or state.get("w"):
+    def busy(on: bool):
+        for w in (go, browse, url_edit, root_edit):
+            w.setEnabled(not on)
+
+    def save():
+        if state.get("w"):
             return
-        go.setEnabled(False)
-        url_edit.setEnabled(False)
+        # 1) Root directory: must be an existing folder; saved to oneclick.json.
+        raw = root_edit.text().strip()
+        root = Path(raw).expanduser() if raw else None
+        if root is None or not root.is_absolute() or not root.is_dir():
+            log.error("Root directory must be an existing folder: %s", raw or "(empty)")
+            return
+        root = str(root.resolve())
+        root_edit.setText(root)
+        if root != cfg.get("save_path"):
+            try:
+                save_setting("save_path", root)
+            except OSError as e:
+                log.error("Could not save Root directory: %s", e)
+                return
+            cfg["save_path"] = root
+            log.info("Root directory saved: %s", root)
+        set_unlocked(True)
+
+        # 2) Source link (optional): run sourcing into the Root directory.
+        url = url_edit.text().strip()
+        if not url:
+            return
+        busy(True)
         w = Worker(cfg, url)
         w.finished_ok.connect(done)
         state["w"] = w
@@ -214,16 +265,21 @@ def main_gui() -> int:
 
     def done(ok):
         state.pop("w").wait()
-        go.setEnabled(True)
-        url_edit.setEnabled(True)
+        busy(False)
         append("OK" if ok else f"Finished with errors - see {LOG_PATH}",
                logging.INFO if ok else logging.ERROR)
 
-    go.clicked.connect(start)
-    url_edit.returnPressed.connect(start)
+    go.clicked.connect(save)
 
     win.show()
     url_edit.setFocus()
+
+    try:
+        locs = load_locations()
+        log.info("Locations: %d mapping(s) from %s", len(locs), LOCATIONS_PATH.name)
+    except LocationsError as e:
+        log.error("%s", e)
+        QMessageBox.warning(win, APP_NAME, str(e))
     return app.exec()
 
 

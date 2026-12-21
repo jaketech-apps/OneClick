@@ -44,17 +44,81 @@ def load_config() -> dict:
     return cfg
 
 
+def save_setting(key: str, value) -> None:
+    """Write one key into oneclick.json, keeping whatever else is in it."""
+    data = {}
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            data = {}
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    data[key] = value
+    CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def sources_dir(cfg: dict) -> Path:
     p = Path(cfg["sources_dir"])
     return p if p.is_absolute() else APP_DIR / p
 
 
 def save_path(cfg: dict) -> str | None:
+    """The Root directory (absolute), or None if unset or not an existing folder."""
     raw = str(cfg.get("save_path") or "").strip()
     if not raw:
         return None
     p = Path(raw).expanduser()
-    return str(p if p.is_absolute() else APP_DIR / p)
+    p = p if p.is_absolute() else APP_DIR / p
+    return str(p) if p.is_dir() else None
+
+
+LOCATIONS_PATH = APP_DIR / "locations.json"
+
+
+class LocationsError(Exception):
+    pass
+
+
+def load_locations() -> dict[str, str]:
+    """Read locations.json: {"entry title": "relative/folder"}. Missing file -> {}.
+    Raises LocationsError with a precise message on any mistake."""
+    try:
+        text = LOCATIONS_PATH.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise LocationsError(f"{LOCATIONS_PATH.name} line {e.lineno} col {e.colno}: {e.msg}") from e
+    if not isinstance(data, dict):
+        raise LocationsError(f"{LOCATIONS_PATH.name} must be one {{...}} object of title: folder")
+
+    out, seen = {}, {}
+    for title, folder in data.items():
+        if not isinstance(folder, str) or not folder.strip():
+            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' needs a folder name")
+        folder = folder.strip().replace("\\", "/").strip("/")
+        parts = folder.split("/")
+        if Path(folder).is_absolute() or ":" in folder or ".." in parts or "" in parts:
+            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' -> '{folder}' must be a "
+                                 "plain relative folder (no drive, no '..')")
+        key = title.strip().casefold()
+        if key in seen:
+            raise LocationsError(f"{LOCATIONS_PATH.name}: '{title}' duplicates '{seen[key]}'")
+        seen[key] = title
+        out[title.strip()] = folder
+    return out
+
+
+def location_for(title: str, locations: dict[str, str]) -> str | None:
+    """Exact title (case-insensitive) first; else the longest key contained in
+    the title, so 'Game Boy Color' never falls into 'Game Boy'."""
+    t = title.strip().casefold()
+    for k, v in locations.items():
+        if k.casefold() == t:
+            return v
+    hits = [k for k in locations if k.casefold() in t]
+    return locations[max(hits, key=len)] if hits else None
 
 
 def setup_logging() -> logging.Logger:

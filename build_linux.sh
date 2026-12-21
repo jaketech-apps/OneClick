@@ -46,4 +46,5 @@ if [ ! -x "$TOOL" ]; then
   chmod +x "$TOOL"
 fi
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" dist/OneClick-x86_64.AppImage
+[ -f dist/locations.json ] || cp locations.json dist/   # never overwrite edits
 echo "Built dist/OneClick-x86_64.AppImage"

@@ -1,0 +1,20 @@
+{
+  "Nintendo - Game Boy Advance": "gba",
+  "Nintendo - Game Boy Color": "gbc",
+  "Nintendo - Game Boy": "gb",
+  "Nintendo - Nintendo 3DS (Decrypted)": "3ds",
+  "Nintendo - Nintendo 64 (BigEndian)": "n64",
+  "Nintendo - Nintendo DS (Decrypted)": "nds",
+  "Nintendo - Nintendo Entertainment System (Headered)": "nes",
+  "Nintendo - Super Nintendo Entertainment System": "snes",
+  "Sega - Mega Drive - Genesis": "genesis",
+  "Microsoft - Xbox 360": "xbox360/roms",
+  "Microsoft - Xbox": "xbox",
+  "Nintendo - GameCube - NKit RVZ": "gc",
+  "Nintendo - Wii - NKit RVZ": "wii",
+  "Sega - Dreamcast": "dreamcast",
+  "Sony - PlayStation 2": "ps2",
+  "Sony - PlayStation 3": "ps3",
+  "Sony - Playstation Portable": "psp",
+  "Sony - PlayStation": "psx"
+}
