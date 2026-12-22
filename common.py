@@ -156,26 +156,61 @@ def child_env() -> dict:
     return env
 
 
+# The dictionary names launchers as on Linux ('rpcs3.sh'). Windows EmuDeck ships the
+# same names with another extension, so try these in order there.
+WINDOWS_LAUNCHER_EXTS = (".ps1", ".bat", ".cmd", ".exe")
+
+
+def launcher_candidates(root: str, script: str) -> list[Path]:
+    """Files that may hold this launcher on the current OS, best first."""
+    base = Path(root) / LAUNCHERS_SUBDIR
+    if os.name != "nt":
+        return [base / script]
+    stem = Path(script).stem
+    return [base / (stem + ext) for ext in WINDOWS_LAUNCHER_EXTS]
+
+
+def find_launcher(root: str, script: str) -> Path | None:
+    for p in launcher_candidates(root, script):
+        if p.is_file():
+            return p
+    return None
+
+
 def launch_tool(root: str, script: str) -> Path:
-    """Start Root/tools/launchers/<script> detached. .sh runs through bash.
-    Output goes to launch_<script>.log next to the app. Returns the script path."""
-    path = Path(root) / LAUNCHERS_SUBDIR / script
-    if not path.is_file():
-        raise FileNotFoundError(f"Launcher not found: {path}")
+    """Start the launcher for <script> from Root/tools/launchers, detached.
+    Output goes to launch_<name>.log next to the app. Returns the script path."""
+    path = find_launcher(root, script)
+    if path is None:
+        names = ", ".join(p.name for p in launcher_candidates(root, script))
+        raise FileNotFoundError(
+            f"Launcher not found in {Path(root) / LAUNCHERS_SUBDIR} (tried {names})")
     return launch_program(path)
 
 
 def launch_program(path: Path) -> Path:
-    """Start an exe / AppImage / .sh detached, in its own folder, with the
-    system environment. Output goes to launch_<name>.log next to the app."""
+    """Start an exe / AppImage / script detached, in its own folder, with the
+    system environment. .sh runs through bash, .ps1 through PowerShell and
+    .bat/.cmd through cmd. Output goes to launch_<name>.log next to the app."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"Not found: {path}")
-    if path.suffix.lower() == ".sh":
+    ext = path.suffix.lower()
+    script = False
+    if ext == ".sh":
         bash = shutil.which("bash")
         if not bash:
             raise FileNotFoundError(f"bash not found; needed to run {path.name}")
         cmd = [bash, str(path)]
+    elif ext == ".ps1":
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        if not ps:
+            raise FileNotFoundError(f"PowerShell not found; needed to run {path.name}")
+        cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+        script = True
+    elif ext in (".bat", ".cmd"):
+        cmd = [os.environ.get("COMSPEC", "cmd.exe"), "/c", str(path)]
+        script = True
     else:
         if os.name != "nt" and not os.access(path, os.X_OK):
             raise PermissionError(f"Not executable (chmod +x {path})")
@@ -185,7 +220,9 @@ def launch_program(path: Path) -> Path:
     kwargs = {"cwd": path.parent, "env": child_env(), "stdin": subprocess.DEVNULL,
               "stdout": out, "stderr": subprocess.STDOUT}
     if os.name == "nt":
-        kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
+        # Scripts need a console host (hidden); plain programs run detached.
+        kwargs["creationflags"] = ((subprocess.CREATE_NO_WINDOW if script
+                                    else subprocess.DETACHED_PROCESS)
                                    | subprocess.CREATE_NEW_PROCESS_GROUP)
     else:
         kwargs["start_new_session"] = True

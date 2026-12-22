@@ -6,7 +6,7 @@ from pathlib import Path
 
 import gdrive
 import qbt
-from common import (APP_NAME, LAUNCHERS_SUBDIR, LOCATIONS_PATH, LOG_PATH, LocationsError,
+from common import (APP_NAME, LOCATIONS_PATH, find_launcher, launcher_candidates, LOG_PATH, LocationsError,
                     launch_tool, load_config,
                     load_locations, save_path, save_setting, setup_logging, sources_dir)
 
@@ -279,7 +279,8 @@ def main_gui() -> int:
             launch.setEnabled(False)
             launch.setToolTip(f"No launcher set for {label} in {LOCATIONS_PATH.name}")
         else:
-            launch.setToolTip(str(Path(cfg["save_path"]) / LAUNCHERS_SUBDIR / launcher))
+            found = find_launcher(cfg["save_path"], launcher)
+            launch.setToolTip(str(found or launcher_candidates(cfg["save_path"], launcher)[0]))
 
         def do_launch():
             try:

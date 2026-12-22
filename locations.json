@@ -22,6 +22,7 @@
   "Nintendo - Nintendo DS (Decrypted)": ["nds", "/bios", "THJ", "melonds.sh"],
   "Nintendo - Wii - NKit RVZ [zstd-19-128k]": ["wii", "", "", ""],
   "Nintendo - Nintendo 3DS (Decrypted)": ["3ds", "/bios/citra/keys", "", ""],
+  "Nintendo - Switch": ["switch", "bios/ryujinx", "THJ", "ryujinx.sh"],
 
   "Sega - Master System - Mark III": ["mastersystem", "", "", ""],
   "Sega - Mega Drive - Genesis": ["genesis", "", "", ""],
