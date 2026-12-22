@@ -1,21 +1,42 @@
 {
-  "Nintendo - Game Boy Advance": ["gba", "", "", ""],
-  "Nintendo - Game Boy Color": ["gbc", "", "", ""],
-  "Nintendo - Game Boy": ["gb", "", "", ""],
-  "Nintendo - Nintendo 3DS (Decrypted)": ["3ds", "/bios/citra/keys", "", ""],
-  "Nintendo - Nintendo 64 (BigEndian)": ["n64", "", "", ""],
-  "Nintendo - Nintendo DS (Decrypted)": ["nds", "/bios", "THJ", "melonds.sh"],
-  "Nintendo - Nintendo Entertainment System (Headered)": ["nes", "", "", ""],
-  "Nintendo - Super Nintendo Entertainment System": ["snes", "", "", ""],
-  "Sega - Mega Drive - Genesis": ["genesis", "", "", ""],
-  "Microsoft - Xbox 360": ["xbox360/roms", "", "", ""],
+  "Atari - Atari 2600": ["atari2600", "", "", ""],
+  "Atari - Atari 5200": ["atari5200", "", "", ""],
+  "Atari - Atari 7800 (BIN)": ["atari7800", "", "", ""],
+  "Atari - Jaguar CD Interactive Multimedia System": ["atarijaguarcd", "", "", ""],
+
   "Microsoft - Xbox": ["xbox", "/bios", "THJ", "xemu-emu.sh"],
-  "Nintendo - GameCube - NKit RVZ": ["gc", "", "", ""],
-  "Nintendo - Wii - NKit RVZ": ["wii", "", "", ""],
+  "Microsoft - Xbox 360": ["xbox360/roms", "", "", ""],
+
+  "NEC - PC Engine - TurboGrafx-16": ["pcengine", "", "", ""],
+  "NEC - PC Engine CD & TurboGrafx CD": ["pcenginecd", "/bios", "", ""],
+
+  "Nintendo - Nintendo Entertainment System (Headered)": ["nes", "", "", ""],
+  "Nintendo - Family Computer Disk System (FDS)": ["fds", "/bios", "", ""],
+  "Nintendo - Game Boy": ["gb", "", "", ""],
+  "Nintendo - Super Nintendo Entertainment System": ["snes", "", "", ""],
+  "Nintendo - Virtual Boy": ["virtualboy", "", "", ""],
+  "Nintendo - Nintendo 64 (BigEndian)": ["n64", "", "", ""],
+  "Nintendo - Game Boy Color": ["gbc", "", "", ""],
+  "Nintendo - Game Boy Advance": ["gba", "", "", ""],
+  "Nintendo - GameCube - NKit RVZ [zstd-19-128k]": ["gc", "", "", ""],
+  "Nintendo - Nintendo DS (Decrypted)": ["nds", "/bios", "THJ", "melonds.sh"],
+  "Nintendo - Wii - NKit RVZ [zstd-19-128k]": ["wii", "", "", ""],
+  "Nintendo - Nintendo 3DS (Decrypted)": ["3ds", "/bios/citra/keys", "", ""],
+
+  "Sega - Master System - Mark III": ["mastersystem", "", "", ""],
+  "Sega - Mega Drive - Genesis": ["genesis", "", "", ""],
+  "Sega - Game Gear": ["gamegear", "", "", ""],
+  "Sega - Mega CD & Sega CD": ["segacd", "/bios", "", ""],
+  "Sega - 32X": ["sega32x", "", "", ""],
+  "Sega - Saturn": ["saturn", "/bios", "", ""],
   "Sega - Dreamcast": ["dreamcast", "/bios/dc", "", ""],
+
+  "SNK - Neo Geo CD": ["neogeocd", "/bios", "", ""],
+
+  "Sony - PlayStation": ["psx", "/bios", "THJ", "duckstation.sh"],
   "Sony - PlayStation 2": ["ps2", "/bios", "", ""],
+  "Sony - PlayStation Portable": ["psp", "/bios", "", ""],
   "Sony - PlayStation 3": ["ps3", "/bios", "THJ", "rpcs3.sh"],
-  "Sony - Playstation Portable": ["psp", "/bios", "", ""],
-  "Sony - PlayStation Vita": ["psv", "/bios", "THJ", "vita3k.sh"],
-  "Sony - PlayStation": ["psx", "/bios", "THJ", "duckstation.sh"]
+  "Sony - PlayStation Vita (PSN) (Content)": ["psvita", "/bios", "THJ", "vita3k.sh"],
+  "Sony - PlayStation Vita (PSN) (Updates)": ["psvita", "/bios", "THJ", "vita3k.sh"]
 }
