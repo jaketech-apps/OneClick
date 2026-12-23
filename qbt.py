@@ -166,6 +166,46 @@ def deepest_common_folder(file_names: list[str]) -> str | None:
     return parts[-1] if parts else None
 
 
+# --- Wii U exception ---------------------------------------------------------
+# The Wii U torrent is laid out as  <folder>/<3 subfolders>; the one whose name starts
+# with 'nintendo-wii-u-u' holds a LIST folder, and LIST is the real content. The entry
+# is therefore named after the dictionary title instead of its deepest folder, and only
+# the files inside LIST are offered (the other subfolders stay disabled, never shown).
+WIIU_ENTRY = "Nintendo - Wii U"
+WIIU_FOLDER_START = "nintendo-wii-u-u"
+WIIU_LIST = "LIST"
+
+
+def wiiu_prefix(names: list[str]) -> str | None:
+    """'<...>/nintendo-wii-u-uXYZ/LIST/' if any file sits inside such a folder, else None."""
+    for n in sorted(n.replace("\\", "/") for n in names):
+        parts = n.split("/")
+        for i, seg in enumerate(parts[:-1]):
+            if (seg.casefold().startswith(WIIU_FOLDER_START) and i + 1 < len(parts) - 1
+                    and parts[i + 1] == WIIU_LIST):
+                return "/".join(parts[:i + 2]) + "/"
+    return None
+
+
+def in_scope(names: list[str], entry: str) -> list[bool]:
+    """Which files of this entry the user may pick. Everything, except for the Wii U
+    torrent: only files inside LIST, plus files already moved out of it by a Run
+    (those no longer start with the torrent's original top folder)."""
+    names = [n.replace("\\", "/") for n in names]
+    prefix = wiiu_prefix(names)
+    if prefix is None:
+        if entry == WIIU_ENTRY:   # every LIST file was already flattened
+            return ["/" not in n for n in names]
+        return [True] * len(names)
+    root = prefix.split("/")[0] + "/"
+    return [n.startswith(prefix) or not n.startswith(root) for n in names]
+
+
+def entry_title(name: str, file_names: list[str]) -> str:
+    """The title used for the dictionary lookup (Wii U is recognised by its files)."""
+    return WIIU_ENTRY if wiiu_prefix(file_names) else name
+
+
 SEEDING_STATES = {"uploading", "stalledUP", "queuedUP", "forcedUP"}
 
 # Permanent tag on every entry the Source tab adds. The rest of the app only
@@ -193,6 +233,9 @@ def short_names(names: list[str], entry: str) -> list[str]:
     Falls back to stripping the deepest common folder when the entry name
     does not appear in the paths."""
     names = [n.replace("\\", "/") for n in names]
+    prefix = wiiu_prefix(names)
+    if prefix:
+        return [n[len(prefix):] if n.startswith(prefix) else n for n in names]
     marker = f"/{entry}/"
     if any(marker in "/" + n for n in names):
         return [("/" + n).split(marker, 1)[1] if marker in "/" + n else n for n in names]
@@ -217,9 +260,11 @@ def route_and_flatten(client: qbittorrentapi.Client, thash: str, root: str,
     if not info:
         raise QbtError("Entry no longer in qBittorrent")
     t = info[0]
-    loc = location_for(t["name"], locations)
+    all_files = client.torrents_files(torrent_hash=thash)
+    title = entry_title(t["name"], [f["name"] for f in all_files])
+    loc = location_for(title, locations)
     if loc is None:
-        raise QbtError(f"No location for '{t['name']}' in locations.json; not started")
+        raise QbtError(f"No location for '{title}' in locations.json; not started")
 
     dest = Path(root) / "roms" / loc.folder
     dest.mkdir(parents=True, exist_ok=True)
@@ -228,7 +273,7 @@ def route_and_flatten(client: qbittorrentapi.Client, thash: str, root: str,
         client.torrents_set_location(location=str(dest), torrent_hashes=thash)
         log.info("%s -> %s", t["name"], dest)
 
-    files = client.torrents_files(torrent_hash=thash)
+    files = all_files
     by_index = {f.get("index", i): f["name"].replace("\\", "/") for i, f in enumerate(files)}
     short = dict(zip(by_index, short_names(list(by_index.values()), t["name"])))
     used = {n.casefold() for n in by_index.values()}
@@ -334,7 +379,8 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
         except Exception as e3:  # noqa: BLE001
             log.debug("Could not delete temp tag %s: %s", tag, e3)
 
-    new_name = deepest_common_folder([f["name"] for f in check])
+    names = [f["name"] for f in check]
+    new_name = WIIU_ENTRY if wiiu_prefix(names) else deepest_common_folder(names)
     if new_name and new_name != name:
         try:
             client.torrents_rename(torrent_hash=thash, new_torrent_name=new_name)

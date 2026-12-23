@@ -135,12 +135,14 @@ class ContentTab(QWidget):
         if self._hash:
             files = self._call(lambda c: c.torrents_files(torrent_hash=self._hash))
             if files:
-                shown = qbt.short_names([f["name"] for f in files], item.text())
-                for i, f in enumerate(files):
-                    it = QListWidgetItem(shown[i])
+                keep = qbt.in_scope([f["name"] for f in files], item.text())
+                rows = [(f.get("index", i), f) for i, f in enumerate(files) if keep[i]]
+                shown = qbt.short_names([f["name"] for _, f in rows], item.text())
+                for (idx, f), label in zip(rows, shown):
+                    it = QListWidgetItem(label)
                     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                     it.setCheckState(Qt.Checked if f["priority"] else Qt.Unchecked)
-                    it.setData(INDEX, f.get("index", i))
+                    it.setData(INDEX, idx)
                     it.setData(SIZE, f["size"])
                     self.files.addItem(it)
         self.files.blockSignals(False)
