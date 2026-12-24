@@ -1,4 +1,4 @@
-"""Downloads tab: accordion of qBittorrent entries with live progress."""
+"""Downloads tab: accordion of sourcing app entries with live progress."""
 from __future__ import annotations
 
 import logging
@@ -14,7 +14,7 @@ from content_tab import human
 log = logging.getLogger("OneClick")
 
 POLL_MS = 5000
-KEY = Qt.UserRole            # torrent hash / file index
+KEY = Qt.UserRole            # entry hash / file index
 PROGRESS = Qt.UserRole + 1   # 0.0 .. 1.0
 PLACEHOLDER = "__placeholder__"
 
@@ -117,7 +117,7 @@ class DownloadsTab(QWidget):
                 self._client = None
                 if attempt == 2:
                     log.debug("Downloads poll failed", exc_info=True)
-                    self.status.setText(f"qBittorrent unreachable: {e}")
+                    self.status.setText(f"Sourcing app unreachable: {e}")
         return None
 
     def _top_items(self):
@@ -128,15 +128,15 @@ class DownloadsTab(QWidget):
     def refresh(self):
         def poll(c):
             qbt.stop_seeding(c)  # finished entries are stopped, never left seeding
-            return qbt.own_torrents(c)
+            return qbt.own_entries(c)
 
-        torrents = self._call(poll)
-        if torrents is None:
+        entries = self._call(poll)
+        if entries is None:
             return
         self.tree.setSortingEnabled(False)
         items = self._top_items()
         seen = set()
-        for t in torrents:
+        for t in entries:
             h = t["hash"]
             seen.add(h)
             it = items.get(h)
@@ -166,8 +166,8 @@ class DownloadsTab(QWidget):
                 self._load_files(it)
         self.tree.setSortingEnabled(True)
 
-        active = sum(1 for t in torrents if STATES.get(t["state"]) == "Downloading")
-        self.status.setText(f"{len(torrents)} entries, {active} downloading  -  refresh every "
+        active = sum(1 for t in entries if STATES.get(t["state"]) == "Downloading")
+        self.status.setText(f"{len(entries)} entries, {active} downloading  -  refresh every "
                             f"{POLL_MS // 1000}s")
         self.tree.viewport().update()
 

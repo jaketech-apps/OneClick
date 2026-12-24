@@ -2,15 +2,34 @@ from __future__ import annotations
 
 import logging
 import sys
+import zipfile
 from pathlib import Path
 
 import gdrive
 import qbt
-from common import (APP_NAME, LOCATIONS_PATH, find_launcher, launcher_candidates, LOG_PATH, LocationsError,
+from common import (APP_NAME, ICON_PATH, LOCATIONS_PATH, find_launcher, find_sourcing_app,
+                    launcher_candidates, LOG_PATH, LocationsError, launch_program, port_open,
                     launch_tool, load_config,
                     load_locations, save_path, save_setting, setup_logging, sources_dir)
 
 log = setup_logging()
+
+# Only these Folder A consoles have a zip that is unzipped after it is copied to its bios
+# folder (value = subfolder it is unzipped into, "" = next to the zip). Nothing else is.
+EXTRACT_ZIPS = {"ps3": "keys", "switch": ""}
+
+
+def extract_zip(z: Path, into: str) -> None:
+    """Unzip z into <its folder>/<into>, merging with what is there. If the zip already
+    has a single top-level folder called <into>, it is unzipped next to the zip so the
+    result is not <into>/<into>."""
+    target = z.parent / into if into else z.parent
+    with zipfile.ZipFile(z) as zf:
+        tops = {n.replace("\\", "/").split("/")[0] for n in zf.namelist() if n.strip("/")}
+        if into and tops == {into}:
+            target = z.parent
+        zf.extractall(target)
+    log.info("Extracted %s -> %s", z.name, target)
 
 
 def sync_folder_a(drive_root: list, root_dir: Path, on_action=None) -> tuple[int, int]:
@@ -29,36 +48,72 @@ def sync_folder_a(drive_root: list, root_dir: Path, on_action=None) -> tuple[int
     stats = {"done": 0, "failed": 0}
     written: dict[Path, str] = {}
 
-    def copy_files(src: gdrive.Entry, path: str, loc) -> None:
-        items = gdrive.list_folder(src.id)
-        for sub in (e for e in items if e.is_folder):
-            log.warning("A/%s/%s: subfolder skipped (only files are copied)", path, sub.name)
-        files = [e for e in items if not e.is_folder]
-        if not files:
-            return
-        if not loc.bios:
-            log.warning("A/%s: %d file(s) but no bios path in %s; skipped",
-                        path, len(files), LOCATIONS_PATH.name)
-            return
-        dest_dir = root_dir / loc.bios
-        dest_dir.mkdir(parents=True, exist_ok=True)
+    def put_files(files: list, here: str, dest_dir: Path) -> list[Path]:
+        """Download Drive files into dest_dir. Returns the paths written."""
+        if files:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        got = []
         for e in files:
             dest = dest_dir / gdrive.safe_filename(e.name)
             if dest in written:
-                log.warning("%s: also in A/%s, overwritten by A/%s", dest.name, written[dest], path)
+                log.warning("%s: also in A/%s, overwritten by A/%s", dest.name, written[dest], here)
             try:
-                n = gdrive.download_file(e.id, dest, torrent=False)
-                written[dest] = path
+                n = gdrive.download_file(e.id, dest, check=False)
+                written[dest] = here
+                got.append(dest)
                 stats["done"] += 1
-                log.info("A/%s/%s -> %s  (%s bytes)", path, e.name, dest, f"{n:,}")
+                log.info("A/%s/%s -> %s  (%s bytes)", here, e.name, dest, f"{n:,}")
             except (gdrive.DriveError, OSError) as ex:
-                log.error("A/%s/%s: %s", path, e.name, ex)
+                log.error("A/%s/%s: %s", here, e.name, ex)
                 stats["failed"] += 1
+        return got
+
+    def copy_files(src: gdrive.Entry, path: str, loc, rel: str = "", depth: int = 0) -> None:
+        """Copy the files of A/<path>/<rel> to Root/<bios>/<rel>. Subfolders are only a
+        guide to where files go: they are created on demand and merged into whatever
+        already exists, never replaced."""
+        items = gdrive.list_folder(src.id)
+        files = [e for e in items if not e.is_folder]
+        subs = [e for e in items if e.is_folder]
+        here = f"{path}/{rel}".rstrip("/")
+        if not loc.bios:
+            if items and not rel:
+                log.warning("A/%s: files but no bios path in %s; skipped", path, LOCATIONS_PATH.name)
+            return
+        dest_dir = root_dir / loc.bios
+        if rel:
+            dest_dir = dest_dir / rel
+        got = put_files(files, here, dest_dir)
+        # Only the zips just copied from this very folder, and only for the consoles
+        # listed in EXTRACT_ZIPS; every other archive is left as it is.
+        if not rel and loc.folder.casefold() in EXTRACT_ZIPS:
+            for z in (g for g in got if g.suffix.lower() == ".zip"):
+                try:
+                    extract_zip(z, EXTRACT_ZIPS[loc.folder.casefold()])
+                except (zipfile.BadZipFile, OSError) as ex:
+                    log.error("Extract %s: %s", z.name, ex)
+                    stats["failed"] += 1
+        for sub in subs:
+            if depth >= 12:
+                log.warning("A/%s/%s: too deeply nested; skipped", here, sub.name)
+                continue
+            name = gdrive.safe_filename(sub.name)
+            copy_files(sub, path, loc, f"{rel}/{name}".lstrip("/"), depth + 1)
 
     def walk(entries: list, prefix: str) -> None:
+        loose = [e for e in entries if not e.is_folder]
+        if loose:
+            # Files directly inside A/wiiu where the dictionary only has 'wiiu/roms':
+            # if exactly one entry lives below that folder, they belong to it.
+            key = prefix.rstrip("/").casefold()
+            below = [l for k, l in by_folder.items() if key and k.startswith(key + "/")]
+            if len(below) == 1 and below[0].bios:
+                put_files(loose, prefix.rstrip("/"), root_dir / below[0].bios)
+            else:
+                for e in loose:
+                    log.warning("A/%s%s: file outside a known subfolder; skipped", prefix, e.name)
         for e in entries:
             if not e.is_folder:
-                log.warning("A/%s%s: file outside a known subfolder; skipped", prefix, e.name)
                 continue
             path = prefix + e.name
             key = path.casefold()
@@ -92,21 +147,21 @@ def run_job(cfg: dict, url: str, on_action=None) -> tuple[int, int, int]:
     _, a_failed = sync_folder_a(root, Path(target), on_action)
 
     b = gdrive.find_subfolder(root, "B")
-    torrents = [e for e in gdrive.list_folder(b.id) if not e.is_folder
+    entries = [e for e in gdrive.list_folder(b.id) if not e.is_folder
                 and e.name.lower().endswith(".torrent")]
-    log.info("Folder B: %d .torrent file(s)", len(torrents))
+    log.info("Folder B: %d source file(s)", len(entries))
 
     dest = sources_dir(cfg)
     dest.mkdir(parents=True, exist_ok=True)
 
     added = skipped = 0
     failed = a_failed
-    for e in torrents:
+    for e in entries:
         path = dest / gdrive.safe_filename(e.name)
         try:
             gdrive.download_file(e.id, path)
             log.info("Downloaded %s", path.name)
-            if qbt.add_torrent_all_disabled(client, path, target) == "added":
+            if qbt.add_entry_all_disabled(client, path, target) == "added":
                 added += 1
             else:
                 skipped += 1
@@ -145,8 +200,8 @@ def main_cli(url: str) -> int:
 
 # ------------------------------------------------------------------ GUI ---
 def main_gui() -> int:
-    from PySide6.QtCore import QObject, Qt, QThread, Signal
-    from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
+    from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+    from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPalette, QShortcut
     from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QLabel, QLineEdit,
                                    QHBoxLayout, QMessageBox, QSizePolicy,
                                    QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout,
@@ -199,18 +254,15 @@ def main_gui() -> int:
 
     cfg = load_config()
 
-    # Fail fast if qBittorrent is not reachable.
-    try:
-        client = qbt.connect(cfg["host"], int(cfg["port"]))
-    except qbt.QbtError as e:
-        log.error("%s", e)
-        QMessageBox.critical(None, APP_NAME, str(e))
-        return 1
-    check_seeding(cfg, "launch", client)
+    # sourcing app may be closed at launch: the Source tab shows its state and can start it.
+    host, port = cfg["host"], int(cfg["port"])
+    if port_open(host, port):
+        check_seeding(cfg, "launch")
     app.aboutToQuit.connect(lambda: check_seeding(cfg, "exit"))
 
+    app.setWindowIcon(QIcon(str(ICON_PATH)))
     win = QWidget()
-    win.setWindowTitle(f"{APP_NAME}  -  qBittorrent {cfg['host']}:{cfg['port']}")
+    win.setWindowTitle(APP_NAME)
     win.resize(1000, 620)
 
     # Browser-style tab strip: darker bar, rounded tabs, active tab joins the page.
@@ -252,13 +304,54 @@ def main_gui() -> int:
     form.addWidget(go, 0, 3, 2, 1)   # spans both rows
     go.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
     form.setColumnStretch(1, 1)
+    # Sourcing app status:  ● running / not running        [Launch Sourcing App]
+    qb_dot = QLabel("●")
+    qb_text = QLabel("")
+    qb_launch = QPushButton("Launch Sourcing App")
+    qb_row = QHBoxLayout()
+    qb_row.addWidget(qb_dot)
+    qb_row.addWidget(qb_text)
+    qb_row.addStretch(1)
+    qb_row.addWidget(qb_launch)
+
     actions = QVBoxLayout()            # "PS3: Action Required  [Launch] [Done]" rows
     actions.setSpacing(2)
     lay = QVBoxLayout(source)
     lay.addLayout(form)
+    lay.addLayout(qb_row)
     lay.addLayout(actions)
     lay.addWidget(out, 1)
     tabs.addTab(source, "Source")
+
+    qb_state = {"up": None}
+
+    def refresh_qb():
+        up = port_open(host, port)
+        color = "#6fcf7f" if up else "#f48771"
+        qb_dot.setStyleSheet(f"color: {color}; font-size: 16px;")
+        qb_text.setText("Sourcing app running" if up else "Sourcing app not running")
+        qb_launch.setEnabled(not up)
+        if up and qb_state["up"] is False:   # just came up: stop anything that is seeding
+            check_seeding(cfg, "sourcing app start")
+        qb_state["up"] = up
+
+    def launch_qb():
+        exe = find_sourcing_app()
+        if exe is None:
+            log.error("Sourcing app executable not found; start it manually")
+            QMessageBox.warning(win, APP_NAME, "Sourcing app executable not found; start it manually.")
+            return
+        try:
+            launch_program(exe)
+            log.info("Launched %s", exe)
+        except OSError as e:
+            log.error("Sourcing app: %s", e)
+
+    qb_launch.clicked.connect(launch_qb)
+    qb_timer = QTimer(win)
+    qb_timer.timeout.connect(refresh_qb)
+    qb_timer.start(2000)
+    refresh_qb()
 
     def clear_actions():
         while actions.count():
@@ -316,7 +409,9 @@ def main_gui() -> int:
 
     # --- Downloads tab (polls itself while visible) ------------------------
     from downloads_tab import DownloadsTab
-    tabs.addTab(DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"]))), "Downloads")
+    downloads = DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
+    tabs.addTab(downloads, "Downloads")
+    content.ran.connect(lambda: tabs.setCurrentWidget(downloads))   # Run -> Downloads
 
     # --- ps3dec tab (needs the 'Sony - PlayStation 3' entry) ---------------
     import ps3_tab

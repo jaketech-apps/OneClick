@@ -43,7 +43,7 @@ Other tabs unlock once a Root directory is saved.
 
 ## Files (next to the exe/AppImage)
 - `Sources/`: sources
-- `oneclick.log`: rotating log (1 MB × 4)
+- `logs/`: `oneclick.log` (rotating, 1 MB × 4) and one `launch_<name>.log` per launched tool (overwritten each launch)
 - `oneclick.json`: saved Root directory (`save_path`); optionally `host`, `port`, `sources_dir`.
 
 Entries added by the Source tab are tagged `OneClick`. 

@@ -26,13 +26,14 @@ def app_dir() -> Path:
 
 APP_DIR = app_dir()
 CONFIG_PATH = APP_DIR / "oneclick.json"
-LOG_PATH = APP_DIR / "oneclick.log"
+LOGS_DIR = APP_DIR / "logs"
+LOG_PATH = LOGS_DIR / "oneclick.log"
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8080,
     "sources_dir": "Sources",  # relative to APP_DIR, or absolute
-    "save_path": "",           # where qBittorrent stores content; "" = qBittorrent default
+    "save_path": "",           # where sourcing app stores content; "" = sourcing app default
 }
 
 
@@ -75,7 +76,15 @@ def save_path(cfg: dict) -> str | None:
     return str(p) if p.is_dir() else None
 
 
-LOCATIONS_PATH = APP_DIR / "locations.json"
+def _resource_dir() -> Path:
+    """Where bundled data lives: PyInstaller's unpack folder, else the source folder."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+
+# The dictionary is built into the exe / AppImage (see the build scripts); there is no
+# external copy to keep next to it. Edit locations.json in the repo and rebuild.
+LOCATIONS_PATH = _resource_dir() / "locations.json"
+ICON_PATH = _resource_dir() / "OneClickIcon.ico"
 
 
 class LocationsError(Exception):
@@ -100,12 +109,12 @@ class Location(NamedTuple):
 
 def load_locations() -> dict[str, Location]:
     """Read locations.json: {"entry title": ["folder", "bios", "extra", "launcher"]}.
-    Missing trailing fields (or a plain "folder" string) count as "". Missing file -> {}.
+    Missing trailing fields (or a plain "folder" string) count as "".
     Raises LocationsError with a precise message on any mistake."""
     try:
         text = LOCATIONS_PATH.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
-        return {}
+    except FileNotFoundError as e:
+        raise LocationsError(f"Built-in {LOCATIONS_PATH.name} is missing; rebuild the app") from e
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
@@ -179,7 +188,7 @@ def find_launcher(root: str, script: str) -> Path | None:
 
 def launch_tool(root: str, script: str) -> Path:
     """Start the launcher for <script> from Root/tools/launchers, detached.
-    Output goes to launch_<name>.log next to the app. Returns the script path."""
+    Output goes to logs/launch_<name>.log. Returns the script path."""
     path = find_launcher(root, script)
     if path is None:
         names = ", ".join(p.name for p in launcher_candidates(root, script))
@@ -191,7 +200,7 @@ def launch_tool(root: str, script: str) -> Path:
 def launch_program(path: Path) -> Path:
     """Start an exe / AppImage / script detached, in its own folder, with the
     system environment. .sh runs through bash, .ps1 through PowerShell and
-    .bat/.cmd through cmd. Output goes to launch_<name>.log next to the app."""
+    .bat/.cmd through cmd. Output goes to logs/launch_<name>.log."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"Not found: {path}")
@@ -216,7 +225,8 @@ def launch_program(path: Path) -> Path:
             raise PermissionError(f"Not executable (chmod +x {path})")
         cmd = [str(path)]
 
-    out = open(APP_DIR / f"launch_{path.stem}.log", "wb")
+    LOGS_DIR.mkdir(exist_ok=True)
+    out = open(LOGS_DIR / f"launch_{path.stem}.log", "wb")   # overwritten on each launch
     kwargs = {"cwd": path.parent, "env": child_env(), "stdin": subprocess.DEVNULL,
               "stdout": out, "stderr": subprocess.STDOUT}
     if os.name == "nt":
@@ -231,6 +241,31 @@ def launch_program(path: Path) -> Path:
     finally:
         out.close()  # the child keeps its own handle
     return path
+
+
+def port_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    """True when something accepts connections on host:port (sourcing app is up)."""
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def find_sourcing_app() -> Path | None:
+    """Locate the sourcing app executable, or None."""
+    found = shutil.which("qbittorrent")
+    if found:
+        return Path(found)
+    if os.name == "nt":
+        for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                p = Path(base) / "qBittorrent" / "qbittorrent.exe"
+                if p.is_file():
+                    return p
+    return None
 
 
 def _rel_folder(title: str, raw: str) -> str:
@@ -268,6 +303,7 @@ def setup_logging() -> logging.Logger:
         log.addHandler(console)
 
     try:
+        LOGS_DIR.mkdir(exist_ok=True)
         fh = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
         fh.setLevel(logging.DEBUG)
         fh.setFormatter(fmt)

@@ -89,9 +89,9 @@ def find_subfolder(entries: list[Entry], name: str) -> Entry:
     raise DriveError(f"Subfolder '{name}' not found (folders present: {names})")
 
 
-def download_file(file_id: str, dest: Path, torrent: bool = True) -> int:
+def download_file(file_id: str, dest: Path, check: bool = True) -> int:
     """Stream a Drive file to dest (via dest.part, then replace). With
-    torrent=True the content must be a bencoded dict. Returns bytes written."""
+    check=True the content must be a bencoded dict. Returns bytes written."""
     url = "https://drive.usercontent.google.com/download?" + urllib.parse.urlencode(
         {"id": file_id, "export": "download", "confirm": "t"}
     )
@@ -101,8 +101,8 @@ def download_file(file_id: str, dest: Path, torrent: bool = True) -> int:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r, open(tmp, "wb") as f:
             first = r.read(64 * 1024)
             ctype = r.headers.get("Content-Type", "")
-            if torrent and first[:1] != b"d":  # every .torrent is a bencoded dict
-                raise DriveError(f"{dest.name}: not a torrent (got HTML/quota page?)")
+            if check and first[:1] != b"d":  # every source file is a bencoded dict
+                raise DriveError(f"{dest.name}: not a source file (got HTML/quota page?)")
             if "text/html" in ctype and first.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
                 raise DriveError(f"{dest.name}: Drive returned a web page instead of the file "
                                  "(quota exceeded or not shared publicly?)")

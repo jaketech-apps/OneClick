@@ -30,7 +30,7 @@ class Ps3Error(Exception):
 
 def has_entry(client) -> bool:
     return any(t["name"].strip().casefold() == PS3_ENTRY.casefold()
-               for t in qbt.own_torrents(client))
+               for t in qbt.own_entries(client))
 
 
 def is_decrypted(p: Path) -> bool:
@@ -48,7 +48,13 @@ def ps3_folder(root: str) -> Path:
 
 
 def bios_dir(root: str) -> Path:
-    d = Path(root) / "bios"
+    try:
+        loc = location_for(PS3_ENTRY, load_locations())
+    except LocationsError as e:
+        raise Ps3Error(str(e)) from e
+    if loc is None or not loc.bios:
+        raise Ps3Error(f"No bios path for '{PS3_ENTRY}' in {LOCATIONS_PATH.name}")
+    d = Path(root) / loc.bios
     if not (d / "keys").is_dir():
         raise Ps3Error(f"Keys folder not found: {d / 'keys'}")
     return d
@@ -266,7 +272,7 @@ class Ps3Tab(QWidget):
             return
         try:
             exe = check_exe(self.cfg.get("ps3dec") or self.exe_edit.text().strip())
-            cwd = bios_dir(self._root())   # --auto reads Root/bios/keys
+            cwd = bios_dir(self._root())   # --auto reads <that folder>/keys
             isos = [p for p in list_isos(ps3_folder(self._root())) if not is_decrypted(p)]
         except Ps3Error as e:
             log.error("Decrypt All: %s", e)

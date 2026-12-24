@@ -1,9 +1,9 @@
-"""Content tab: pick files of a qBittorrent entry and push the selection."""
+"""Content tab: pick files of a sourcing app entry and push the selection."""
 from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSplitter,
@@ -14,9 +14,9 @@ from common import LocationsError, load_locations
 
 log = logging.getLogger("OneClick")
 
-INDEX = Qt.UserRole          # file index in the torrent
+INDEX = Qt.UserRole          # file index in the entry
 SIZE = Qt.UserRole + 1       # file size in bytes
-HASH = Qt.UserRole           # torrent hash (left list)
+HASH = Qt.UserRole           # entry hash (left list)
 
 
 def human(n: float) -> str:
@@ -28,6 +28,8 @@ def human(n: float) -> str:
 
 
 class ContentTab(QWidget):
+    ran = Signal()   # a Run finished successfully
+
     def __init__(self, client_factory, root_getter):
         super().__init__()
         self._client_factory = client_factory
@@ -35,10 +37,10 @@ class ContentTab(QWidget):
         self._client = None
         self._hash = None
 
-        # Left: torrents
-        self.torrents = QListWidget()
-        self.torrents.setSortingEnabled(True)
-        self.torrents.currentItemChanged.connect(self._load_files)
+        # Left: entries
+        self.entries = QListWidget()
+        self.entries.setSortingEnabled(True)
+        self.entries.currentItemChanged.connect(self._load_files)
 
         # Right: ........ [filter]
         # No bulk "check all": selecting everything could fill/brick a drive.
@@ -60,7 +62,7 @@ class ContentTab(QWidget):
         rl.addWidget(self.files, 1)
 
         split = QSplitter()
-        split.addWidget(self.torrents)
+        split.addWidget(self.entries)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
         split.setSizes([260, 560])
@@ -107,22 +109,22 @@ class ContentTab(QWidget):
     def _items(self):
         return [self.files.item(i) for i in range(self.files.count())]
 
-    # ----------------------------------------------------------- torrents --
+    # ----------------------------------------------------------- entries --
     def refresh(self):
-        torrents = self._call(lambda c: qbt.own_torrents(c))
-        if torrents is None:
+        entries = self._call(lambda c: qbt.own_entries(c))
+        if entries is None:
             return
         keep = self._hash
-        self.torrents.blockSignals(True)
-        self.torrents.clear()
-        for t in torrents:
+        self.entries.blockSignals(True)
+        self.entries.clear()
+        for t in entries:
             it = QListWidgetItem(t["name"])
             it.setData(HASH, t["hash"])
-            self.torrents.addItem(it)
-        self.torrents.blockSignals(False)
-        for i in range(self.torrents.count()):
-            if self.torrents.item(i).data(HASH) == keep:
-                self.torrents.setCurrentRow(i)  # reloads files
+            self.entries.addItem(it)
+        self.entries.blockSignals(False)
+        for i in range(self.entries.count()):
+            if self.entries.item(i).data(HASH) == keep:
+                self.entries.setCurrentRow(i)  # reloads files
                 return
         self._hash = None
         self.files.clear()
@@ -174,7 +176,7 @@ class ContentTab(QWidget):
     def _run(self):
         if not self._hash:
             return
-        name = self.torrents.currentItem().text()
+        name = self.entries.currentItem().text()
         checked = {it.data(INDEX): it.checkState() == Qt.Checked for it in self._items()}
         n = sum(checked.values())
         h = self._hash
@@ -206,5 +208,6 @@ class ContentTab(QWidget):
         on, off = res
         action = f"started -> {dest}" if n else "stopped (nothing selected)"
         log.info("CONTENT %s: %d file(s) selected (+%d / -%d), %s", name, n, on, off, action)
-        self._load_files(self.torrents.currentItem())  # show the flattened names
+        self._load_files(self.entries.currentItem())  # show the flattened names
         self.summary.setText(f"Applied: {n} file(s) selected  (+{on} / -{off})  -  {action}")
+        self.ran.emit()

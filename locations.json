@@ -22,7 +22,7 @@
   "Nintendo - Nintendo DS (Decrypted)": ["nds", "/bios", "THJ", "melonds.sh"],
   "Nintendo - Wii - NKit RVZ [zstd-19-128k]": ["wii", "", "", ""],
   "Nintendo - Nintendo 3DS (Decrypted)": ["3ds", "/bios/citra/keys", "", ""],
-  "Nintendo - Wii U": ["wiiu/roms", "", "", ""],
+  "Nintendo - Wii U": ["wiiu/roms", "roms/wiiu", "", ""],
   "Nintendo - Switch": ["switch", "bios/ryujinx", "THJ", "ryujinx.sh"],
 
   "Sega - Master System - Mark III": ["mastersystem", "", "", ""],
@@ -38,7 +38,7 @@
   "Sony - PlayStation": ["psx", "/bios", "THJ", "duckstation.sh"],
   "Sony - PlayStation 2": ["ps2", "/bios", "", ""],
   "Sony - PlayStation Portable": ["psp", "/bios", "", ""],
-  "Sony - PlayStation 3": ["ps3", "/bios", "THJ", "rpcs3.sh"],
+  "Sony - PlayStation 3": ["ps3", "/bios/ps3", "THJ", "rpcs3.sh"],
   "Sony - PlayStation Vita (PSN) (Content)": ["psvita", "/bios", "THJ", "vita3k.sh"],
   "Sony - PlayStation Vita (PSN) (Updates)": ["psvita", "/bios", "THJ", "vita3k.sh"]
 }

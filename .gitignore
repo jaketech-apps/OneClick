@@ -225,4 +225,5 @@ __marimo__/
 # OneClick runtime
 Sources/
 oneclick.log*
+logs/
 oneclick.json

@@ -1,4 +1,4 @@
-"""qBittorrent side: connect, and add torrents with EVERY file disabled."""
+"""sourcing app side: connect, and add entries with EVERY file disabled."""
 from __future__ import annotations
 
 import hashlib
@@ -50,16 +50,16 @@ def _bdecode(data: bytes, i: int = 0):
     raise ValueError(f"bad bencode at offset {i}")
 
 
-def torrent_meta(path: Path) -> tuple[str, int, str]:
-    """Return (qBittorrent torrent id, file count, name) for a .torrent file."""
+def source_meta(path: Path) -> tuple[str, int, str]:
+    """Return (entry id, file count, name) for a source file."""
     meta, _ = _bdecode(path.read_bytes())
     info = meta.get(b"info")
     raw = meta.get(b"__info_raw__")
     if not isinstance(info, dict) or raw is None:
-        raise QbtError(f"{path.name}: not a valid .torrent (no info dict)")
+        raise QbtError(f"{path.name}: not a valid source file (no info dict)")
     name = info.get(b"name", b"?").decode("utf-8", "replace")
 
-    if b"pieces" in info:  # v1 or hybrid -> qBittorrent id is the v1 SHA-1
+    if b"pieces" in info:  # v1 or hybrid -> sourcing app id is the v1 SHA-1
         thash = hashlib.sha1(raw).hexdigest()
         files = info.get(b"files")
         nfiles = (sum(1 for f in files if not _is_pad(f)) if isinstance(files, list) else 1)
@@ -70,7 +70,7 @@ def torrent_meta(path: Path) -> tuple[str, int, str]:
 
 
 def _is_pad(f) -> bool:
-    """BEP 47 padding file (qBittorrent hides these from its file list)."""
+    """BEP 47 padding file (sourcing app hides these from its file list)."""
     return isinstance(f, dict) and b"p" in (f.get(b"attr") or b"")
 
 
@@ -92,15 +92,15 @@ def connect(host: str, port: int) -> qbittorrentapi.Client:
         client.auth_log_in()
     except qbittorrentapi.LoginFailed as e:
         raise QbtError(
-            f"qBittorrent at {host}:{port} refused login. Enable "
+            f"The sourcing app at {host}:{port} refused login. Enable "
             "'Bypass authentication for clients on localhost' in Web UI settings."
         ) from e
     except qbittorrentapi.APIConnectionError as e:
         raise QbtError(
-            f"Cannot reach qBittorrent Web UI at {host}:{port}. "
-            "Is qBittorrent running with the Web UI enabled?"
+            f"Cannot reach the sourcing app Web UI at {host}:{port}. "
+            "Is the sourcing app running with the Web UI enabled?"
         ) from e
-    log.info("Connected to qBittorrent %s (Web API %s) at %s:%s",
+    log.info("Connected to sourcing app %s (Web API %s) at %s:%s",
              client.app.version, client.app.web_api_version, host, port)
     return client
 
@@ -109,7 +109,7 @@ def preflight(client: qbittorrentapi.Client) -> None:
     prefs = client.app.preferences
     if prefs.get("preallocate_all"):
         raise QbtError(
-            "qBittorrent has 'Pre-allocate disk space for all files' ON. "
+            "The sourcing app has 'Pre-allocate disk space for all files' ON. "
             "Turn it off (Options > Downloads) - it could allocate full archives."
         )
 
@@ -120,10 +120,10 @@ def _find_by_tag(client, tag: str, timeout: float = 20.0) -> str:
         found = client.torrents_info(tag=tag)
         if found:
             if len(found) > 1:
-                raise QbtError(f"{len(found)} torrents carry temp tag {tag}")
+                raise QbtError(f"{len(found)} entries carry temp tag {tag}")
             return found[0]["hash"]
         time.sleep(0.25)
-    raise QbtError(f"Torrent did not appear in qBittorrent within {timeout:.0f}s")
+    raise QbtError(f"Entry did not appear in sourcing app within {timeout:.0f}s")
 
 
 def _wait_for_files(client, thash: str, expected: int, timeout: float = 20.0) -> list:
@@ -137,7 +137,7 @@ def _wait_for_files(client, thash: str, expected: int, timeout: float = 20.0) ->
             return files
         if files and len(files) == last:
             if time.monotonic() - stable_since >= 2.0:
-                log.warning("Expected %d files, qBittorrent lists %d; using its list",
+                log.warning("Expected %d files, sourcing app lists %d; using its list",
                             expected, len(files))
                 return files
         else:
@@ -165,40 +165,34 @@ def deepest_common_folder(file_names: list[str]) -> str | None:
     parts = common_folder_parts(file_names)
     return parts[-1] if parts else None
 
-
-# --- Wii U exception ---------------------------------------------------------
-# The Wii U torrent is laid out as  <folder>/<3 subfolders>; the one whose name starts
-# with 'nintendo-wii-u-u' holds a LIST folder, and LIST is the real content. The entry
-# is therefore named after the dictionary title instead of its deepest folder, and only
-# the files inside LIST are offered (the other subfolders stay disabled, never shown).
 WIIU_ENTRY = "Nintendo - Wii U"
 WIIU_FOLDER_START = "nintendo-wii-u-u"
-WIIU_LIST = "LIST"
 
 
 def wiiu_prefix(names: list[str]) -> str | None:
-    """'<...>/nintendo-wii-u-uXYZ/LIST/' if any file sits inside such a folder, else None."""
+    """'<...>/nintendo-wii-u-uXYZ/' if any file sits inside such a folder, else None."""
     for n in sorted(n.replace("\\", "/") for n in names):
         parts = n.split("/")
         for i, seg in enumerate(parts[:-1]):
-            if (seg.casefold().startswith(WIIU_FOLDER_START) and i + 1 < len(parts) - 1
-                    and parts[i + 1] == WIIU_LIST):
-                return "/".join(parts[:i + 2]) + "/"
+            if seg.casefold().startswith(WIIU_FOLDER_START):
+                return "/".join(parts[:i + 1]) + "/"
     return None
 
 
 def in_scope(names: list[str], entry: str) -> list[bool]:
     """Which files of this entry the user may pick. Everything, except for the Wii U
-    torrent: only files inside LIST, plus files already moved out of it by a Run
-    (those no longer start with the torrent's original top folder)."""
+    entry: only files directly inside the nintendo-wii-u-u* folder (not in its
+    subfolders), plus files already moved out of it by a Run (those no longer start
+    with the entry's original top folder)."""
     names = [n.replace("\\", "/") for n in names]
     prefix = wiiu_prefix(names)
     if prefix is None:
-        if entry == WIIU_ENTRY:   # every LIST file was already flattened
+        if entry == WIIU_ENTRY:   # every file was already flattened
             return ["/" not in n for n in names]
         return [True] * len(names)
     root = prefix.split("/")[0] + "/"
-    return [n.startswith(prefix) or not n.startswith(root) for n in names]
+    return [(n.startswith(prefix) and "/" not in n[len(prefix):]) or not n.startswith(root)
+            for n in names]
 
 
 def entry_title(name: str, file_names: list[str]) -> str:
@@ -209,17 +203,17 @@ def entry_title(name: str, file_names: list[str]) -> str:
 SEEDING_STATES = {"uploading", "stalledUP", "queuedUP", "forcedUP"}
 
 # Permanent tag on every entry the Source tab adds. The rest of the app only
-# ever sees/touches entries carrying it; anything else in qBittorrent is ignored.
+# ever sees/touches entries carrying it; anything else in sourcing app is ignored.
 TAG = "OneClick"
 
 
-def own_torrents(client: qbittorrentapi.Client) -> list:
+def own_entries(client: qbittorrentapi.Client) -> list:
     return client.torrents_info(tag=TAG)
 
 
 def stop_seeding(client: qbittorrentapi.Client) -> list[str]:
     """Stop every OneClick entry that is seeding. Returns the names stopped."""
-    seeding = [t for t in own_torrents(client) if t["state"] in SEEDING_STATES]
+    seeding = [t for t in own_entries(client) if t["state"] in SEEDING_STATES]
     if seeding:
         client.torrents_stop(torrent_hashes=[t["hash"] for t in seeding])
         for t in seeding:
@@ -258,7 +252,7 @@ def route_and_flatten(client: qbittorrentapi.Client, thash: str, root: str,
 
     info = client.torrents_info(torrent_hashes=thash)
     if not info:
-        raise QbtError("Entry no longer in qBittorrent")
+        raise QbtError("Entry no longer in the sourcing app")
     t = info[0]
     all_files = client.torrents_files(torrent_hash=thash)
     title = entry_title(t["name"], [f["name"] for f in all_files])
@@ -310,7 +304,7 @@ def route_and_flatten(client: qbittorrentapi.Client, thash: str, root: str,
 
 def apply_selection(client: qbittorrentapi.Client, thash: str,
                     checked: dict[int, bool]) -> tuple[int, int]:
-    """Make qBittorrent's selection match `checked` (file index -> selected).
+    """Make the sourcing app's selection match `checked` (file index -> selected).
     Checked files at priority 0 go to Normal (1); files already selected keep
     their priority. Unchecked files go to 0. Returns (n_selected, n_deselected)."""
     files = client.torrents_files(torrent_hash=thash)
@@ -330,18 +324,18 @@ def apply_selection(client: qbittorrentapi.Client, thash: str,
     return len(turn_on), len(turn_off)
 
 
-def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
+def add_entry_all_disabled(client: qbittorrentapi.Client, path: Path,
                              save_path: str | None = None) -> str:
-    """Add a .torrent stopped, set every file to 'Do not download', verify,
+    """Add a source file stopped, set every file to 'Do not download', verify,
     then rename the entry to its deepest common folder.
 
     Returns 'added' or 'skipped'. Raises QbtError on failure; on a failed
-    verification the torrent is removed again (content files untouched).
+    verification the entry is removed again (content files untouched).
     """
-    thash, nfiles, name = torrent_meta(path)
+    thash, nfiles, name = source_meta(path)
 
     if client.torrents_info(torrent_hashes=thash):
-        log.warning("SKIP %s: already in qBittorrent (%s), left untouched", path.name, thash)
+        log.warning("SKIP %s: already in the sourcing app (%s), left untouched", path.name, thash)
         return "skipped"
 
     tag = f"oneclick-tmp-{uuid.uuid4().hex[:12]}"
@@ -349,12 +343,12 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
     res = client.torrents_add(torrent_files=str(path), is_stopped=True, tags=[tag, TAG], **extra)
     if isinstance(res, str) and res.strip().lower().startswith("fail"):
         client.torrents_delete_tags(tags=tag)
-        raise QbtError(f"qBittorrent rejected {path.name}")
+        raise QbtError(f"the sourcing app rejected {path.name}")
 
     try:
         found = _find_by_tag(client, tag)
         if found != thash:
-            log.debug("Computed id %s, qBittorrent id %s; using qBittorrent's", thash, found)
+            log.debug("Computed id %s, sourcing app id %s; using the sourcing app's", thash, found)
             thash = found
         files = _wait_for_files(client, thash, nfiles)
         ids = [f.get("index", i) for i, f in enumerate(files)]
@@ -367,7 +361,7 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
 
         client.torrents_stop(torrent_hashes=thash)  # stay stopped regardless
     except Exception as e:
-        log.error("FAILED %s: %s -> removing torrent (content kept)", path.name, e)
+        log.error("FAILED %s: %s -> removing entry (content kept)", path.name, e)
         try:
             client.torrents_delete(torrent_hashes=thash, delete_files=False)
         except Exception as e2:  # noqa: BLE001
@@ -375,7 +369,7 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
         raise QbtError(str(e)) from e
     finally:
         try:
-            client.torrents_delete_tags(tags=tag)  # also strips it from the torrent
+            client.torrents_delete_tags(tags=tag)  # also strips it from the entry
         except Exception as e3:  # noqa: BLE001
             log.debug("Could not delete temp tag %s: %s", tag, e3)
 
@@ -388,6 +382,6 @@ def add_torrent_all_disabled(client: qbittorrentapi.Client, path: Path,
         except Exception as e:  # noqa: BLE001 - cosmetic, files are already safe
             log.warning("Could not rename %s to %s: %s", name, new_name, e)
 
-    where = save_path or "qBittorrent default folder"
+    where = save_path or "sourcing app default folder"
     log.info("ADDED %s: %d file(s), all disabled, stopped -> %s", name, len(ids), where)
     return "added"

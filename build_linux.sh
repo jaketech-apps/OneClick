@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 python3 -m pip install -r requirements.txt pyinstaller
-python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name OneClick app.py
+python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name OneClick --add-data "locations.json:." --add-data "OneClickIcon.ico:." app.py
 
 APPDIR=build/OneClick.AppDir
 rm -rf "$APPDIR"
@@ -46,5 +46,4 @@ if [ ! -x "$TOOL" ]; then
   chmod +x "$TOOL"
 fi
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" dist/OneClick-x86_64.AppImage
-[ -f dist/locations.json ] || cp locations.json dist/   # never overwrite edits
 echo "Built dist/OneClick-x86_64.AppImage"
