@@ -38,6 +38,12 @@ class ContentTab(QWidget):
         self._root_getter = root_getter   # -> current Root directory
         self._client = None
         self._hash = None
+        # Selections survive switching consoles until Run:
+        #   _scope[h]: every pickable file of entry h -> (selected in the sourcing app, size)
+        #   _edits[h]: the files whose checkbox the user changed -> wanted state
+        self._scope: dict[str, dict[int, tuple[bool, int]]] = {}
+        self._edits: dict[str, dict[int, bool]] = {}
+        self._names: dict[str, str] = {}
 
         # Left: entries
         self.entries = QListWidget()
@@ -75,6 +81,8 @@ class ContentTab(QWidget):
         self.run_btn.clicked.connect(self._run)
         self.summary = QLabel("")
         self.summary.setStyleSheet("color: #9a9a9a;")
+        self.total = QLabel("")
+        self.total.setStyleSheet("color: #d4d4d4;")
         bottom = QHBoxLayout()
         bottom.addStretch(1)
         bottom.addWidget(self.run_btn)
@@ -83,6 +91,7 @@ class ContentTab(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(split, 1)
         lay.addWidget(self.summary, 0, Qt.AlignHCenter)
+        lay.addWidget(self.total, 0, Qt.AlignHCenter)
         lay.addLayout(bottom)
 
         QShortcut(QKeySequence("F5"), self, activated=self.refresh)
@@ -117,6 +126,10 @@ class ContentTab(QWidget):
         if entries is None:
             return
         keep = self._hash
+        self._names = {t["hash"]: t["name"] for t in entries}
+        for d in (self._scope, self._edits):
+            for h in [h for h in d if h not in self._names]:
+                del d[h]
         self.entries.blockSignals(True)
         self.entries.clear()
         for t in entries:
@@ -142,10 +155,19 @@ class ContentTab(QWidget):
                 keep = qbt.in_scope([f["name"] for f in files], item.text())
                 rows = [(f.get("index", i), f) for i, f in enumerate(files) if keep[i]]
                 shown = qbt.short_names([f["name"] for _, f in rows], item.text())
+                h = self._hash
+                self._scope[h] = {idx: (bool(f["priority"]), f["size"]) for idx, f in rows}
+                edits = {i: v for i, v in self._edits.get(h, {}).items()
+                         if i in self._scope[h] and self._scope[h][i][0] != v}
+                if edits:
+                    self._edits[h] = edits
+                else:
+                    self._edits.pop(h, None)
                 for (idx, f), label in zip(rows, shown):
                     it = QListWidgetItem(label)
                     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                    it.setCheckState(Qt.Checked if f["priority"] else Qt.Unchecked)
+                    want = edits.get(idx, bool(f["priority"]))
+                    it.setCheckState(Qt.Checked if want else Qt.Unchecked)
                     it.setData(INDEX, idx)
                     it.setData(SIZE, f["size"])
                     self.files.addItem(it)
@@ -160,8 +182,29 @@ class ContentTab(QWidget):
             it.setHidden(not all(w in name for w in words))
         self._update_state()
 
-    def _on_item_changed(self, _item):
+    def _on_item_changed(self, item):
+        h = self._hash
+        idx = item.data(INDEX)
+        if h in self._scope and idx in self._scope[h]:
+            want = item.checkState() == Qt.Checked
+            if want == self._scope[h][idx][0]:
+                self._edits.get(h, {}).pop(idx, None)
+                if not self._edits.get(h):
+                    self._edits.pop(h, None)
+            else:
+                self._edits.setdefault(h, {})[idx] = want
         self._update_state()
+
+    def _wanted(self, h: str) -> dict[int, bool]:
+        """Every pickable file of entry h -> checked, with the user's changes applied."""
+        edits = self._edits.get(h, {})
+        return {i: edits.get(i, b) for i, (b, _size) in self._scope.get(h, {}).items()}
+
+    def _participants(self) -> list[str]:
+        """Entries the next Run applies: the open one, then every other one with changes."""
+        hs = [self._hash] if self._hash else []
+        hs += [h for h in self._edits if h != self._hash and h in self._scope]
+        return hs
 
     def _update_state(self):
         items = self._items()
@@ -173,23 +216,27 @@ class ContentTab(QWidget):
             + (f"   ({len(visible)} shown)" if len(visible) != len(items) else "")
             if items else "")
         self.run_btn.setEnabled(self._hash is not None and bool(items))
+        per = [sum(self._wanted(h).values()) for h in self._participants()]
+        total, consoles = sum(per), sum(1 for n in per if n)
+        self.total.setText(
+            f"Total files selected - {total} file{'' if total == 1 else 's'}"
+            + (f"  (in {consoles} consoles)" if consoles > 1 else "")
+            if self._participants() else "")
 
     # ---------------------------------------------------------------- run --
     def _run(self):
+        """Apply the open entry and every other entry with changed checkboxes."""
         if not self._hash:
             return
-        name = self.entries.currentItem().text()
-        checked = {it.data(INDEX): it.checkState() == Qt.Checked for it in self._items()}
-        n = sum(checked.values())
-        h = self._hash
-        dest = None
+        parts = self._participants()
+        wanted = {h: self._wanted(h) for h in parts}
 
         # Show the Downloads tab right away; the work below blocks this thread for a moment.
         self.started.emit()
         QApplication.processEvents()
 
-        if n:
-            # Route first: if this fails (e.g. no location), nothing has changed yet.
+        locations = None
+        if any(any(w.values()) for w in wanted.values()):
             try:
                 locations = load_locations()
             except LocationsError as e:
@@ -197,12 +244,38 @@ class ContentTab(QWidget):
                 self.aborted.emit()
                 QMessageBox.critical(self, "OneClick", str(e))
                 return
+
+        applied, failed = [], []
+        for h in parts:
+            res = self._run_entry(h, wanted[h], locations)
+            (applied if res else failed).append((h, res))
+        for h, _ in applied:
+            self._edits.pop(h, None)
+        if not applied:
+            self.aborted.emit()
+            return
+        cur = self.entries.currentItem()
+        if cur is not None:
+            self._load_files(cur)   # show the flattened names
+        n, on, off, action = applied[0][1] if len(applied) == 1 else (
+            sum(r[0] for _, r in applied), sum(r[1] for _, r in applied),
+            sum(r[2] for _, r in applied), f"{len(applied)} consoles")
+        self.summary.setText(f"Applied: {n} file(s) selected  (+{on} / -{off})  -  {action}"
+                             + (f"   ({len(failed)} failed, see the log)" if failed else ""))
+        self.ran.emit()
+
+    def _run_entry(self, h: str, checked: dict[int, bool], locations):
+        """Route, select and start one entry. Returns (n, on, off, action) or None."""
+        name = self._names.get(h, h)
+        n = sum(checked.values())
+        dest = None
+        if n:
+            # Route first: if this fails (e.g. no location), nothing has changed yet.
             selected = [i for i, on in checked.items() if on]
             dest = self._call(lambda c: qbt.route_and_flatten(
                 c, h, self._root_getter(), locations, selected))
             if dest is None:
-                self.aborted.emit()
-                return
+                return None
 
         def apply(c):
             res = qbt.apply_selection(c, h, checked)
@@ -212,11 +285,8 @@ class ContentTab(QWidget):
 
         res = self._call(apply)
         if res is None:
-            self.aborted.emit()
-            return
+            return None
         on, off = res
         action = f"started -> {dest}" if n else "stopped (nothing selected)"
         log.info("CONTENT %s: %d file(s) selected (+%d / -%d), %s", name, n, on, off, action)
-        self._load_files(self.entries.currentItem())  # show the flattened names
-        self.summary.setText(f"Applied: {n} file(s) selected  (+{on} / -{off})  -  {action}")
-        self.ran.emit()
+        return n, on, off, action

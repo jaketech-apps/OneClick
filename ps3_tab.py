@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QLis
                                QWidget)
 
 import qbt
+from content_tab import human
 from common import (LOCATIONS_PATH, LocationsError, child_env, load_locations,
                     location_for, save_setting)
 
@@ -193,14 +194,21 @@ class Ps3Tab(QWidget):
         self.header.setStyleSheet("color: #9a9a9a;")
         self.list = QListWidget()
         self.list.setFixedHeight(200)   # scrolls; never grows the window
-        self.list.setSelectionMode(QListWidget.NoSelection)
+        self.list.setSelectionMode(QListWidget.SingleSelection)
+        self.list.itemSelectionChanged.connect(self._update_delete)
 
         self.run_btn = QPushButton("Decrypt All")
         self.run_btn.setMinimumWidth(140)
         self.run_btn.clicked.connect(self._decrypt_all)
+        self.delete_btn = QPushButton("Delete .iso")
+        self.delete_btn.setMinimumWidth(140)
+        self.delete_btn.setToolTip("Permanently delete the highlighted .iso (asks first)")
+        self.delete_btn.clicked.connect(self._delete_selected)
+        self.delete_btn.setEnabled(False)
         run_row = QHBoxLayout()
         run_row.addStretch(1)
         run_row.addWidget(self.run_btn)
+        run_row.addWidget(self.delete_btn)
         run_row.addStretch(1)
         self.status = QLabel("")
         self.status.setStyleSheet("color: #9a9a9a;")
@@ -259,12 +267,55 @@ class Ps3Tab(QWidget):
         enc = [p for p in isos if not is_decrypted(p)]
         for p in isos:
             it = QListWidgetItem(p.name)
+            it.setData(Qt.UserRole, str(p))
             it.setForeground(QColor("#6fcf7f" if is_decrypted(p) else "#f48771"))
             self.list.addItem(it)
         self.header.setText(f"{folder}   -   {len(isos)} .iso: {len(isos) - len(enc)} "
                             f"decrypted, {len(enc)} encrypted"
                             + ("" if folder.is_dir() else "   (folder does not exist)"))
         self.run_btn.setEnabled(bool(enc) and self.worker is None)
+        self._update_delete()
+
+    # -------------------------------------------------------------- delete --
+    def _update_delete(self):
+        self.delete_btn.setEnabled(bool(self.list.selectedItems()) and self.worker is None)
+
+    def _delete_selected(self):
+        items = self.list.selectedItems()
+        if not items or self.worker:
+            return
+        path = Path(items[0].data(Qt.UserRole))
+        try:
+            folder = ps3_folder(self._root())
+        except Ps3Error as e:
+            QMessageBox.critical(self, "OneClick", str(e))
+            return
+        # Only .iso files that sit directly in the PS3 folder can be deleted from here.
+        if path.parent != folder or path.suffix.casefold() != ".iso":
+            log.error("Delete refused, not an .iso in %s: %s", folder, path)
+            return
+        try:
+            size = human(path.stat().st_size)
+        except OSError as e:
+            QMessageBox.critical(self, "OneClick", f"{path.name}: {e}")
+            self.refresh()
+            return
+        box = QMessageBox(QMessageBox.Warning, "Delete .iso",
+                          f"Permanently delete this file?\n\n{path.name}  ({size})\n\n"
+                          "It does not go to the Recycle Bin.",
+                          QMessageBox.Yes | QMessageBox.No, self)
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec() != QMessageBox.Yes:
+            return
+        try:
+            path.unlink()
+        except OSError as e:
+            log.error("Delete %s: %s", path.name, e)
+            QMessageBox.critical(self, "OneClick", f"Could not delete {path.name}:\n{e}")
+            return
+        log.info("DELETED %s", path)
+        self.status.setText(f"Deleted {path.name}")
+        self.refresh()
 
     # ------------------------------------------------------------- decrypt --
     def _decrypt_all(self):
@@ -301,6 +352,7 @@ class Ps3Tab(QWidget):
     def _busy(self, on: bool):
         self.exe_edit.setEnabled(not on)
         self.run_btn.setEnabled(not on)
+        self.delete_btn.setEnabled(False if on else bool(self.list.selectedItems()))
 
     def shutdown(self):
         """App exit: stop ps3dec; the current original is kept (partial output stays)."""
