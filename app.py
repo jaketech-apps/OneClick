@@ -409,6 +409,9 @@ def main_gui() -> int:
 
     # --- Downloads tab (polls itself while visible) ------------------------
     from downloads_tab import DownloadsTab
+    from autounzip import AutoUnzip      # unzips finished downloads, in the background
+    unzipper = AutoUnzip(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
+    unzipper.start(win)
     downloads = DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
     tabs.addTab(downloads, "Downloads")
     def run_started():                  # Content > Run: jump to Downloads at once
