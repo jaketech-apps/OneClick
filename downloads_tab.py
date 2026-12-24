@@ -5,7 +5,8 @@ import logging
 
 from PySide6.QtCore import QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QHeaderView, QLabel, QStyledItemDelegate, QTreeWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel,
+                               QMessageBox, QPushButton, QStyledItemDelegate, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import qbt
@@ -82,15 +83,39 @@ class DownloadsTab(QWidget):
         for col, w in ((COL_PROGRESS, 180), (COL_SIZE, 90), (COL_STATUS, 200)):
             h.setSectionResizeMode(col, QHeaderView.Interactive)
             self.tree.setColumnWidth(col, w)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)   # Ctrl / Shift
         self.tree.itemClicked.connect(self._toggle)
         self.tree.itemExpanded.connect(self._load_files)
+        self.tree.itemSelectionChanged.connect(self._update_buttons)
 
         self.status = QLabel("")
         self.status.setStyleSheet("color: #9a9a9a;")
 
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setMinimumWidth(140)
+        self.stop_btn.setToolTip("Pause the highlighted console(s). A highlighted title pauses its console.")
+        self.stop_btn.clicked.connect(self._stop)
+        self.resume_btn = QPushButton("Resume")
+        self.resume_btn.setMinimumWidth(140)
+        self.resume_btn.setToolTip("Start the highlighted console(s) again. A highlighted title starts its console.")
+        self.resume_btn.clicked.connect(self._resume)
+        self.remove_btn = QPushButton("Remove")
+        self.remove_btn.setMinimumWidth(140)
+        self.remove_btn.setToolTip("Unselect the highlighted titles (a highlighted console: all its titles). "
+                                   "Files already on disk are kept.")
+        self.remove_btn.clicked.connect(self._remove)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.resume_btn)
+        buttons.addWidget(self.stop_btn)
+        buttons.addWidget(self.remove_btn)
+        buttons.addStretch(1)
+
         lay = QVBoxLayout(self)
         lay.addWidget(self.tree, 1)
+        lay.addLayout(buttons)
         lay.addWidget(self.status)
+        self._update_buttons()
 
         self.timer = QTimer(self, interval=POLL_MS)
         self.timer.timeout.connect(self.refresh)
@@ -172,8 +197,126 @@ class DownloadsTab(QWidget):
         self.tree.viewport().update()
 
     def _toggle(self, item, _col):
-        if item.parent() is None:
+        # A plain click opens/closes a console; Ctrl/Shift clicks only select.
+        if item.parent() is None and not (QApplication.keyboardModifiers()
+                                          & (Qt.ControlModifier | Qt.ShiftModifier)):
             item.setExpanded(not item.isExpanded())
+
+    # ------------------------------------------------------- stop / remove --
+    def _real_selection(self):
+        return [it for it in self.tree.selectedItems()
+                if it.data(COL_NAME, KEY) != PLACEHOLDER]
+
+    def _update_buttons(self):
+        on = bool(self._real_selection())
+        self.resume_btn.setEnabled(on)
+        self.stop_btn.setEnabled(on)
+        self.remove_btn.setEnabled(on)
+
+    def _selected_consoles(self):
+        """(hashes, names) of every highlighted console and of each highlighted title's
+        console (the sourcing app starts/pauses a whole entry, never a single file)."""
+        hashes, names = [], []
+        for it in self._real_selection():
+            top = it if it.parent() is None else it.parent()
+            h = top.data(COL_NAME, KEY)
+            if h not in hashes:
+                hashes.append(h)
+                names.append(top.text(COL_NAME))
+        return hashes, names
+
+    def _resume(self):
+        """Start the highlighted consoles again. One with no title selected is left
+        stopped: starting it would only seed."""
+        hashes, names = self._selected_consoles()
+        if not hashes:
+            return
+
+        def go(c):
+            started, empty = [], []
+            for h, n in zip(hashes, names):
+                if any(f["priority"] for f in c.torrents_files(torrent_hash=h)):
+                    started.append((h, n))
+                else:
+                    empty.append(n)
+            if started:
+                c.torrents_start(torrent_hashes=[h for h, _ in started])
+            return started, empty
+
+        res = self._call(go)
+        if res is None:
+            return
+        started, empty = res
+        for _, n in started:
+            log.info("RESUMED %s (Downloads tab)", n)
+        self.refresh()
+        if empty:
+            self.status.setText("Nothing selected, not started: " + ", ".join(empty)
+                                + "  (use the Content tab)")
+
+    def _stop(self):
+        """Pause every highlighted console, and the console of every highlighted title
+        (the sourcing app can only pause a whole entry, not a single file)."""
+        hashes, names = self._selected_consoles()
+        if not hashes:
+            return
+        if self._call(lambda c: c.torrents_stop(torrent_hashes=hashes)) is None and self._client is None:
+            return
+        for n in names:
+            log.info("STOPPED %s (Downloads tab)", n)
+        self.refresh()
+
+    def _remove(self):
+        """Unselect (priority 0) the highlighted titles; a highlighted console unselects
+        all of its titles. Downloaded data stays on disk."""
+        per_entry: dict[str, dict] = {}   # hash -> {"name": str, "idx": set[int]}
+        whole = []
+        for it in self._real_selection():
+            if it.parent() is None:
+                h = it.data(COL_NAME, KEY)
+                slot = per_entry.setdefault(h, {"name": it.text(COL_NAME), "idx": set()})
+                whole.append(slot)
+                for i in range(it.childCount()):
+                    k = it.child(i).data(COL_NAME, KEY)
+                    if k != PLACEHOLDER:
+                        slot["idx"].add(k)
+            else:
+                top = it.parent()
+                slot = per_entry.setdefault(top.data(COL_NAME, KEY),
+                                            {"name": top.text(COL_NAME), "idx": set()})
+                slot["idx"].add(it.data(COL_NAME, KEY))
+        total = sum(len(s["idx"]) for s in per_entry.values())
+        if not total:
+            return
+        if whole and QMessageBox.question(
+                self, "OneClick",
+                f"Unselect all {total} title(s) of {len(whole)} console(s)?\n"
+                "Files already downloaded stay on disk.") != QMessageBox.Yes:
+            return
+
+        def apply(c):
+            for h, s in per_entry.items():
+                if not s["idx"]:
+                    continue
+                qbt.apply_selection(c, h, {i: False for i in s["idx"]})
+                left = [f for f in c.torrents_files(torrent_hash=h) if f["priority"]]
+                if not left:      # nothing selected any more: do not leave it running/seeding
+                    c.torrents_stop(torrent_hashes=h)
+            return True
+
+        try:
+            if self._client is None:
+                self._client = self._client_factory()
+            apply(self._client)
+        except Exception as e:  # noqa: BLE001
+            self._client = None
+            log.error("Remove: %s", e)
+            QMessageBox.critical(self, "OneClick", str(e))
+            return
+        for s in per_entry.values():
+            if s["idx"]:
+                log.info("REMOVED %d title(s) from %s (Downloads tab)", len(s["idx"]), s["name"])
+        self.refresh()
 
     def _load_files(self, item):
         if item.parent() is not None:
