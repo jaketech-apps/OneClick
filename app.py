@@ -411,7 +411,12 @@ def main_gui() -> int:
     from downloads_tab import DownloadsTab
     downloads = DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
     tabs.addTab(downloads, "Downloads")
-    content.ran.connect(lambda: tabs.setCurrentWidget(downloads))   # Run -> Downloads
+    def run_started():                  # Content > Run: jump to Downloads at once
+        downloads.status.setText("Applying selection ...")
+        tabs.setCurrentWidget(downloads)
+    content.started.connect(run_started)
+    content.aborted.connect(lambda: tabs.setCurrentWidget(content))
+    content.ran.connect(downloads.refresh)   # show the started entry immediately
 
     # --- ps3dec tab (needs the 'Sony - PlayStation 3' entry) ---------------
     import ps3_tab

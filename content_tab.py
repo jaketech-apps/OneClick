@@ -5,7 +5,7 @@ import logging
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSplitter,
                                QVBoxLayout, QWidget)
 
@@ -28,7 +28,9 @@ def human(n: float) -> str:
 
 
 class ContentTab(QWidget):
-    ran = Signal()   # a Run finished successfully
+    started = Signal()   # Run was clicked: the app switches to Downloads at once
+    aborted = Signal()   # ...but nothing could be started: back to this tab
+    ran = Signal()       # Run finished successfully
 
     def __init__(self, client_factory, root_getter):
         super().__init__()
@@ -182,18 +184,24 @@ class ContentTab(QWidget):
         h = self._hash
         dest = None
 
+        # Show the Downloads tab right away; the work below blocks this thread for a moment.
+        self.started.emit()
+        QApplication.processEvents()
+
         if n:
             # Route first: if this fails (e.g. no location), nothing has changed yet.
             try:
                 locations = load_locations()
             except LocationsError as e:
                 log.error("Content: %s", e)
+                self.aborted.emit()
                 QMessageBox.critical(self, "OneClick", str(e))
                 return
             selected = [i for i, on in checked.items() if on]
             dest = self._call(lambda c: qbt.route_and_flatten(
                 c, h, self._root_getter(), locations, selected))
             if dest is None:
+                self.aborted.emit()
                 return
 
         def apply(c):
@@ -204,6 +212,7 @@ class ContentTab(QWidget):
 
         res = self._call(apply)
         if res is None:
+            self.aborted.emit()
             return
         on, off = res
         action = f"started -> {dest}" if n else "stopped (nothing selected)"
