@@ -424,10 +424,6 @@ def main_gui() -> int:
     ps3_index = tabs.addTab(ps3, "ps3dec")
     app.aboutToQuit.connect(ps3.shutdown)
 
-    # --- WiiU tab ---------------------------------------------------------
-    from wiiu_tab import WiiUTab
-    tabs.addTab(WiiUTab(cfg), "WiiU")
-
     for i in range(tabs.count()):  # Ctrl+1, Ctrl+2, ... (locked tabs ignored)
         QShortcut(QKeySequence(f"Ctrl+{i + 1}"), win,
                   activated=lambda i=i: tabs.isTabEnabled(i) and tabs.setCurrentIndex(i))
