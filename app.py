@@ -410,10 +410,15 @@ def main_gui() -> int:
     # --- Downloads tab (polls itself while visible) ------------------------
     from downloads_tab import DownloadsTab
     from autounzip import AutoUnzip      # unzips finished downloads, in the background
-    unzipper = AutoUnzip(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
+    from success_tab import SuccessFeed, SuccessTab
+    success = SuccessTab()
+    feed = SuccessFeed()
+    feed.title.connect(success.add)      # emitted from the unzip thread, shown on the GUI thread
+    unzipper = AutoUnzip(lambda: qbt.connect(cfg["host"], int(cfg["port"])), feed.title.emit)
     unzipper.start(win)
     downloads = DownloadsTab(lambda: qbt.connect(cfg["host"], int(cfg["port"])))
     tabs.addTab(downloads, "Downloads")
+    tabs.addTab(success, "Success")
     def run_started():                  # Content > Run: jump to Downloads at once
         downloads.status.setText("Applying selection ...")
         tabs.setCurrentWidget(downloads)

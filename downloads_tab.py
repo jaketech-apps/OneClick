@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 
-from PySide6.QtCore import QRectF, QTimer, Qt
+from PySide6.QtCore import QObject, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel,
                                QMessageBox, QPushButton, QStyledItemDelegate, QTreeWidget,
@@ -63,11 +64,20 @@ class ProgressDelegate(RowDelegate):
         painter.restore()
 
 
+class _Bridge(QObject):
+    done = Signal(object, object, object)   # callback, result, error (worker -> GUI thread)
+
+
 class DownloadsTab(QWidget):
     def __init__(self, client_factory):
         super().__init__()
         self._client_factory = client_factory
         self._client = None
+        self._queue: list = []     # pending background jobs (key, fn, done)
+        self._running = False
+        self._note = ""
+        self._bridge = _Bridge()
+        self._bridge.done.connect(self._finish)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Name", "Progress", "Size", "Status"])
@@ -85,7 +95,7 @@ class DownloadsTab(QWidget):
             self.tree.setColumnWidth(col, w)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)   # Ctrl / Shift
         self.tree.itemClicked.connect(self._toggle)
-        self.tree.itemExpanded.connect(self._load_files)
+        self.tree.itemExpanded.connect(lambda _it: self.refresh())
         self.tree.itemSelectionChanged.connect(self._update_buttons)
 
         self.status = QLabel("")
@@ -131,19 +141,46 @@ class DownloadsTab(QWidget):
         super().hideEvent(e)
 
     # ------------------------------------------------------------ helpers --
-    def _call(self, fn):
-        """fn(client); reconnect once on failure; errors go to the status line."""
-        for attempt in (1, 2):
-            try:
-                if self._client is None:
-                    self._client = self._client_factory()
-                return fn(self._client)
-            except Exception as e:  # noqa: BLE001
-                self._client = None
-                if attempt == 2:
-                    log.debug("Downloads poll failed", exc_info=True)
-                    self.status.setText(f"Sourcing app unreachable: {e}")
-        return None
+    # All talking to the sourcing app happens on a background thread, one job at a time:
+    # a slow answer (stopping a 20,000-file entry can take a while) must never freeze the
+    # window. Results come back on the GUI thread through _Bridge.done.
+    def _submit(self, fn, done=None, key=None):
+        """Queue fn(client) for the worker; done(result, error) runs on the GUI thread.
+        A job with a key that is already waiting is not queued twice."""
+        if key is not None and any(k == key for k, _, _ in self._queue):
+            return
+        self._queue.append((key, fn, done))
+        self._pump()
+
+    def _pump(self):
+        if self._running or not self._queue:
+            return
+        _key, fn, done = self._queue.pop(0)
+        self._running = True
+
+        def work():
+            res = err = None
+            for attempt in (1, 2):          # reconnect once, like before
+                try:
+                    if self._client is None:
+                        self._client = self._client_factory()
+                    res, err = fn(self._client), None
+                    break
+                except Exception as e:  # noqa: BLE001
+                    self._client, err = None, e
+            self._bridge.done.emit(done, res, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish(self, done, res, err):
+        self._running = False
+        try:
+            if err is not None:
+                log.debug("Downloads job failed: %s", err)
+            if done:
+                done(res, err)
+        finally:
+            self._pump()
 
     def _top_items(self):
         return {self.tree.topLevelItem(i).data(COL_NAME, KEY): self.tree.topLevelItem(i)
@@ -151,13 +188,33 @@ class DownloadsTab(QWidget):
 
     # ------------------------------------------------------------ refresh --
     def refresh(self):
+        expanded = [h for h, it in self._top_items().items() if it.isExpanded()]
+
         def poll(c):
             qbt.stop_seeding(c)  # finished entries are stopped, never left seeding
-            return qbt.own_entries(c)
+            entries = qbt.own_entries(c)
+            names = {t["hash"]: t["name"] for t in entries}
+            files = {}
+            for h in expanded:
+                if h in names:
+                    files[h] = self._rows(c, h, names[h])
+            return entries, files
 
-        entries = self._call(poll)
-        if entries is None:
+        self._submit(poll, self._show, key="refresh")
+
+    @staticmethod
+    def _rows(c, h, entry_name):
+        """The selected titles of an entry as (index, label, progress, size)."""
+        files = c.torrents_files(torrent_hash=h, SIMPLE_RESPONSES=True)
+        labels = qbt.short_names([f["name"] for f in files], entry_name)
+        return [(f.get("index", i), labels[i], float(f["progress"]), f["size"])
+                for i, f in enumerate(files) if f["priority"]]
+
+    def _show(self, res, err):
+        if err is not None:
+            self.status.setText(f"Sourcing app unreachable: {err}")
             return
+        entries, files = res
         self.tree.setSortingEnabled(False)
         items = self._top_items()
         seen = set()
@@ -185,16 +242,40 @@ class DownloadsTab(QWidget):
             if h not in seen:
                 self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(it))
 
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            if it.isExpanded():
-                self._load_files(it)
+        for h, rows in files.items():
+            it = self._top_items().get(h)
+            if it is not None and it.isExpanded():
+                self._fill(it, rows)
         self.tree.setSortingEnabled(True)
 
         active = sum(1 for t in entries if STATES.get(t["state"]) == "Downloading")
-        self.status.setText(f"{len(entries)} entries, {active} downloading  -  refresh every "
-                            f"{POLL_MS // 1000}s")
+        text = (f"{len(entries)} entries, {active} downloading  -  refresh every "
+                f"{POLL_MS // 1000}s")
+        self.status.setText(f"{self._note}   |   {text}" if self._note else text)
+        self._note = ""
         self.tree.viewport().update()
+
+    def _fill(self, item, rows):
+        existing = {item.child(i).data(COL_NAME, KEY): item.child(i)
+                    for i in range(item.childCount())}
+        wanted = {r[0] for r in rows}
+        for key, ch in existing.items():
+            if key not in wanted:
+                item.removeChild(ch)
+        if not rows:
+            ch = QTreeWidgetItem(item, ["No files selected  (use the Content tab)"])
+            ch.setData(COL_NAME, KEY, PLACEHOLDER)
+            ch.setFlags(Qt.NoItemFlags)
+            return
+        for idx, label, progress, size in rows:
+            ch = existing.get(idx)
+            if ch is None:
+                ch = QTreeWidgetItem(item)
+                ch.setData(COL_NAME, KEY, idx)
+            ch.setText(COL_NAME, label)
+            ch.setData(COL_PROGRESS, PROGRESS, progress)
+            ch.setText(COL_SIZE, human(size))
+            ch.setText(COL_STATUS, "Done" if progress >= 1 else "")
 
     def _toggle(self, item, _col):
         # A plain click opens/closes a console; Ctrl/Shift clicks only select.
@@ -225,6 +306,17 @@ class DownloadsTab(QWidget):
                 names.append(top.text(COL_NAME))
         return hashes, names
 
+    def _reported(self, action):
+        """done-callback: show an error, or run action(result), then refresh."""
+        def cb(res, err):
+            if err is not None:
+                log.error("Downloads: %s", err)
+                QMessageBox.critical(self, "OneClick", str(err))
+            elif action:
+                action(res)
+            self.refresh()
+        return cb
+
     def _resume(self):
         """Start the highlighted consoles again. One with no title selected is left
         stopped: starting it would only seed."""
@@ -235,24 +327,21 @@ class DownloadsTab(QWidget):
         def go(c):
             started, empty = [], []
             for h, n in zip(hashes, names):
-                if any(f["priority"] for f in c.torrents_files(torrent_hash=h)):
-                    started.append((h, n))
-                else:
-                    empty.append(n)
+                files = c.torrents_files(torrent_hash=h, SIMPLE_RESPONSES=True)
+                (started if any(f["priority"] for f in files) else empty).append((h, n))
             if started:
                 c.torrents_start(torrent_hashes=[h for h, _ in started])
             return started, empty
 
-        res = self._call(go)
-        if res is None:
-            return
-        started, empty = res
-        for _, n in started:
-            log.info("RESUMED %s (Downloads tab)", n)
-        self.refresh()
-        if empty:
-            self.status.setText("Nothing selected, not started: " + ", ".join(empty)
-                                + "  (use the Content tab)")
+        def after(res):
+            started, empty = res
+            for _, n in started:
+                log.info("RESUMED %s (Downloads tab)", n)
+            if empty:
+                self._note = ("Nothing selected, not started: "
+                              + ", ".join(n for _, n in empty) + "  (use the Content tab)")
+
+        self._submit(go, self._reported(after))
 
     def _stop(self):
         """Pause every highlighted console, and the console of every highlighted title
@@ -260,11 +349,13 @@ class DownloadsTab(QWidget):
         hashes, names = self._selected_consoles()
         if not hashes:
             return
-        if self._call(lambda c: c.torrents_stop(torrent_hashes=hashes)) is None and self._client is None:
-            return
-        for n in names:
-            log.info("STOPPED %s (Downloads tab)", n)
-        self.refresh()
+        self.status.setText("Stopping ...")
+
+        def after(_res):
+            for n in names:
+                log.info("STOPPED %s (Downloads tab)", n)
+
+        self._submit(lambda c: c.torrents_stop(torrent_hashes=hashes), self._reported(after))
 
     def _remove(self):
         """Unselect (priority 0) the highlighted titles; a highlighted console unselects
@@ -293,64 +384,24 @@ class DownloadsTab(QWidget):
                 f"Unselect all {total} title(s) of {len(whole)} console(s)?\n"
                 "Files already downloaded stay on disk.") != QMessageBox.Yes:
             return
+        self.status.setText("Removing ...")
 
         def apply(c):
             for h, s in per_entry.items():
                 if not s["idx"]:
                     continue
                 qbt.apply_selection(c, h, {i: False for i in s["idx"]})
-                left = [f for f in c.torrents_files(torrent_hash=h) if f["priority"]]
-                if not left:      # nothing selected any more: do not leave it running/seeding
-                    c.torrents_stop(torrent_hashes=h)
+                files = c.torrents_files(torrent_hash=h, SIMPLE_RESPONSES=True)
+                if not any(f["priority"] for f in files):   # nothing selected any more:
+                    c.torrents_stop(torrent_hashes=h)       # do not leave it running/seeding
             return True
 
-        try:
-            if self._client is None:
-                self._client = self._client_factory()
-            apply(self._client)
-        except Exception as e:  # noqa: BLE001
-            self._client = None
-            log.error("Remove: %s", e)
-            QMessageBox.critical(self, "OneClick", str(e))
-            return
-        for s in per_entry.values():
-            if s["idx"]:
-                log.info("REMOVED %d title(s) from %s (Downloads tab)", len(s["idx"]), s["name"])
-        self.refresh()
+        def after(_res):
+            for s in per_entry.values():
+                if s["idx"]:
+                    log.info("REMOVED %d title(s) from %s (Downloads tab)", len(s["idx"]), s["name"])
 
-    def _load_files(self, item):
-        if item.parent() is not None:
-            return
-        h = item.data(COL_NAME, KEY)
-        files = self._call(lambda c: c.torrents_files(torrent_hash=h))
-        if files is None:
-            return
-        selected = [(f.get("index", i), f) for i, f in enumerate(files) if f["priority"]]
-
-        existing = {item.child(i).data(COL_NAME, KEY): item.child(i)
-                    for i in range(item.childCount())}
-        wanted = {idx for idx, _ in selected}
-        for key, ch in existing.items():
-            if key not in wanted:
-                item.removeChild(ch)
-
-        if not selected:
-            ch = QTreeWidgetItem(item, ["No files selected  (use the Content tab)"])
-            ch.setData(COL_NAME, KEY, PLACEHOLDER)
-            ch.setFlags(Qt.NoItemFlags)
-            return
-
-        shown = dict(zip((f.get("index", i) for i, f in enumerate(files)),
-                         qbt.short_names([f["name"] for f in files], item.text(COL_NAME))))
-        for idx, f in selected:
-            ch = existing.get(idx)
-            if ch is None:
-                ch = QTreeWidgetItem(item)
-                ch.setData(COL_NAME, KEY, idx)
-            ch.setText(COL_NAME, shown[idx])
-            ch.setData(COL_PROGRESS, PROGRESS, float(f["progress"]))
-            ch.setText(COL_SIZE, human(f["size"]))
-            ch.setText(COL_STATUS, "Done" if f["progress"] >= 1 else "")
+        self._submit(apply, self._reported(after))
 
 
 def _eta(sec: int) -> str:
